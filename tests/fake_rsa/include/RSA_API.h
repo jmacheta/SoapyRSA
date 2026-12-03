@@ -1,5 +1,5 @@
-/* Test-only stand-in for Tektronix's RSA_API.h: only what SoapyRSA uses, declared as in the vendor header (see doc/rsa507a.md for the sources).
- * The vendor header is not redistributable and not needed to unit-test SoapyRSA. */
+/* Test-only stand-in for Tektronix's RSA_API.h: only what SoapyRSA uses, declared as in the vendor header (see doc/rsa507a.md for what the real
+ * library does differently). The vendor header is not redistributable and not needed to unit-test SoapyRSA. */
 #ifndef EMBENET_FAKE_RSA_API_H
 #define EMBENET_FAKE_RSA_API_H
 

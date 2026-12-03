@@ -75,7 +75,7 @@ TEST(RsaDevice, RatesGainFrequency) {
   EXPECT_TRUE(range.size() == 1 && range[0].maximum() == 7.5e9 && range[0].minimum() == 9e3);
   dev->setFrequency(SOAPY_SDR_RX, 0, 8e9); // clamped, no throw: hosts like SDR++ do not catch
   EXPECT_TRUE(dev->getFrequency(SOAPY_SDR_RX, 0) == 7.5e9);
-  dev->setFrequency(SOAPY_SDR_RX, 0, 1.822388113e-314); // SDR++ 1.2 soapy_source, uninitialised: ignored
+  dev->setFrequency(SOAPY_SDR_RX, 0, 1.822388113e-314); // SDR++ 1.2 soapy_source, uninitialized: ignored
   EXPECT_TRUE(dev->getFrequency(SOAPY_SDR_RX, 0) == 7.5e9);
   EXPECT_TRUE(dev->listAntennas(SOAPY_SDR_RX, 0) == std::vector<std::string>{"RF"});
   EXPECT_TRUE(dev->getNumChannels(SOAPY_SDR_TX) == 0); // no tracking generator in the fake by default
@@ -632,11 +632,21 @@ TEST(RsaDevice, KeepAlive) {
   EXPECT_TRUE(!fake::state().connected);
 }
 
+namespace {
+void set_env(char const *name, char const *value) {
+#ifdef _WIN32
+  _putenv_s(name, value);
+#else
+  setenv(name, value, 1);
+#endif
+}
+} // namespace
+
 TEST(RsaDevice, LibraryPathOrder) {
-  unsetenv("SOAPY_RSA_API_LIBRARY");
+  set_env("SOAPY_RSA_API_LIBRARY", "");
   EXPECT_TRUE(library_path("") == SOAPY_RSA_LIBRARY);
-  setenv("SOAPY_RSA_API_LIBRARY", "/from/env.so", 1);
+  set_env("SOAPY_RSA_API_LIBRARY", "/from/env.so");
   EXPECT_TRUE(library_path("") == "/from/env.so");
   EXPECT_TRUE(library_path("/from/arg.so") == "/from/arg.so");
-  unsetenv("SOAPY_RSA_API_LIBRARY");
+  set_env("SOAPY_RSA_API_LIBRARY", "");
 }

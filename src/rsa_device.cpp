@@ -818,7 +818,7 @@ void RsaDevice::setFrequency(int direction, size_t, std::string const &name, dou
     SoapySDR_logf(SOAPY_SDR_WARNING, "RSA: no frequency component %s, ignored", name.c_str());
     return;
   }
-  // Hosts do not catch: SDR++ 1.2 soapy_source calls this with its uninitialised frequency before the first tune. A value that is no
+  // Hosts do not catch: SDR++ 1.2 soapy_source calls this with its uninitialized frequency before the first tune. A value that is no
   // frequency at all is ignored, one outside the range is clamped, as other Soapy drivers do.
   if(!std::isnormal(frequency)) {
     SoapySDR::logf(SOAPY_SDR_WARNING, "RSA: frequency %g Hz ignored", frequency);
@@ -907,7 +907,7 @@ SoapySDR::ArgInfoList RsaDevice::getSettingInfo() const {
   att.key = "att_auto"; // hosts that know the "<gain element>_auto" convention (the patched SDR++) grey the ATT slider out while it is on
   att.value = "true";
   att.name = "Auto attenuation";
-  att.description = "the analyser picks the RF attenuator for the reference level; false: the ATT gain element sets it";
+  att.description = "the analyzer picks the RF attenuator for the reference level; false: the ATT gain element sets it";
   att.type = SoapySDR::ArgInfo::BOOL;
   SoapySDR::ArgInfoList list{preamp, att}; // ref_clock is an alias of the clock source and not listed
   // Optional hardware is only known after the connection: listed in any case, ignored (logged) on a unit without it
@@ -1097,7 +1097,8 @@ struct SensorDef {
 constexpr SensorDef sensor_table[] = {
     {"over_temperature", "Over temperature", "the analyzer is too hot", SoapySDR::ArgInfo::BOOL, ""},
     {"warmed_up", "Warmed up", "the analyzer reached its operating temperature", SoapySDR::ArgInfo::BOOL, ""},
-    {"alignment_needed", "Alignment needed", "the API asks for an alignment (never run by this module: see README)", SoapySDR::ArgInfo::BOOL, ""},
+    {"alignment_needed", "Alignment needed", "the API asks for an alignment (never run by this module: see doc/user_guide.md)",
+     SoapySDR::ArgInfo::BOOL, ""},
     {"adc_overrange", "ADC over range", "the last IQ block was over range", SoapySDR::ArgInfo::BOOL, ""},
     {"reference_level_dbm", "Reference level", "the reference level in use", SoapySDR::ArgInfo::FLOAT, "dBm"},
     {"ref_locked", "Reference present", "the external 10 MHz reference is selected and detected", SoapySDR::ArgInfo::BOOL, ""},

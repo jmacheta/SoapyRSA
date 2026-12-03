@@ -9,5 +9,6 @@ if (SOAPY_RSA_MODULE)
 endif ()
 
 if (SOAPY_RSA_TESTS)
-  CPMAddPackage("gh:google/googletest@1.17.0")
+  # the dynamic CRT on MSVC: the tests pass std types across the SoapySDR DLL
+  CPMAddPackage(NAME googletest GITHUB_REPOSITORY google/googletest VERSION 1.17.0 OPTIONS "gtest_force_shared_crt ON")
 endif ()
