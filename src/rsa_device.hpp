@@ -143,8 +143,9 @@ private:
   std::string clock_ = "internal"; // internal | external | gnss
   std::string applied_clock_ = "internal";
   bool gnss_installed_ = false;
-  bool attenuation_auto_ = true; // ATT sets it false; REF and AGC set it true
-  double attenuation_db_ = 0;    // the manual attenuation
+  bool attenuation_auto_ = true; // setting att_auto: the API picks the attenuator for the reference level; ATT is then kept, not applied
+  double attenuation_db_ = 0;    // the manual attenuation (ATT), applied when att_auto is false
+  bool att_ignored_logged_ = false;
   bool applied_ = false;         // start() ran once: the device holds our settings, getGain reads them back
   bool gnss_antenna_power_ = false; // the antenna bias; off until the user asks
   std::string gnss_system_ = "gps+glonass";

@@ -513,14 +513,16 @@ void RsaDevice::setGain(int direction, size_t, std::string const &name, double v
     return;
   } else if(name == kGain) {
     double const reference = kMaxReference_dbm - std::clamp(value, 0.0, kMaxReference_dbm - kMinReference_dbm);
-    changed = reference != reference_dbm_ || !attenuation_auto_;
+    changed = reference != reference_dbm_;
     reference_dbm_ = reference;
-    attenuation_auto_ = true;
   } else if(name == kAttenuator) {
+    // Kept in any case, so that turning att_auto off applies the slider's value; applied only with att_auto off
     double const attenuation = std::round(std::clamp(-value, 0.0, kMaxAttenuator_db)); // the gain is -attenuation
-    changed = attenuation != attenuation_db_ || attenuation_auto_;
+    changed = attenuation != attenuation_db_ && !attenuation_auto_;
     attenuation_db_ = attenuation;
-    attenuation_auto_ = false;
+    if(attenuation_auto_ && !std::exchange(att_ignored_logged_, true)) {
+      SoapySDR_log(SOAPY_SDR_INFO, "RSA: auto attenuation is on (setting att_auto), ATT is kept and applied when it is turned off");
+    }
   } else {
     SoapySDR_logf(SOAPY_SDR_WARNING, "RSA: no gain element %s, ignored", name.c_str());
   }
@@ -559,10 +561,6 @@ void RsaDevice::setGainMode(int direction, size_t, bool automatic) {
   agc_gain_ignored_logged_ = false;
   agc_peak_dbfs_ = -200;
   agc_seconds_ = 0;
-  if(automatic && !attenuation_auto_) { // the AGC moves the reference level: back to auto attenuation
-    attenuation_auto_ = true;
-    apply_if_streaming();
-  }
 }
 
 bool RsaDevice::getGainMode(int direction, size_t) const {
@@ -700,7 +698,13 @@ SoapySDR::ArgInfoList RsaDevice::getSettingInfo() const {
   preamp.name = "RF preamp";
   preamp.description = "used at reference level -10 dBm and below (gain 40 dB and more), where it lowers the noise floor by up to 19 dB; false: always off";
   preamp.type = SoapySDR::ArgInfo::BOOL;
-  SoapySDR::ArgInfoList list{preamp}; // ref_clock is an alias of the clock source and not listed
+  SoapySDR::ArgInfo att;
+  att.key = "att_auto"; // hosts that know the "<gain element>_auto" convention (the patched SDR++) grey the ATT slider out while it is on
+  att.value = "true";
+  att.name = "Auto attenuation";
+  att.description = "the analyser picks the RF attenuator for the reference level; false: the ATT gain element sets it";
+  att.type = SoapySDR::ArgInfo::BOOL;
+  SoapySDR::ArgInfoList list{preamp, att}; // ref_clock is an alias of the clock source and not listed
   if(tg_installed_) {
     SoapySDR::ArgInfo tg;
     tg.key = "tg_enable";
@@ -741,6 +745,9 @@ void RsaDevice::writeSetting(std::string const &key, std::string const &value) {
   std::lock_guard lock(mutex_);
   if(auto const flag = parse_bool(value, key == "preamp"); key == "preamp" && flag) {
     preamp_ = *flag;
+  } else if(key == "att_auto" && flag) {
+    attenuation_auto_ = *flag;
+    att_ignored_logged_ = false;
   } else if(key == "tg_enable" && tg_installed_ && flag) {
     tg_enable_ = *flag;
     apply_tg(); // no restart of the receiver
@@ -763,6 +770,9 @@ std::string RsaDevice::readSetting(std::string const &key) const {
   std::lock_guard lock(mutex_);
   if(key == "preamp") {
     return preamp_ ? "true" : "false";
+  }
+  if(key == "att_auto") {
+    return attenuation_auto_ ? "true" : "false";
   }
   if(key == "tg_enable" && tg_installed_) {
     return tg_enable_ ? "true" : "false";

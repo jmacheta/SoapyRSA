@@ -228,14 +228,16 @@ static void test_gain_elements() {
   fake::state().signal.assign(4096, std::complex<float>(0, 0));
   dev->activateStream(stream);
   CHECK(fake::state().auto_attenuation);
+  CHECK(dev->readSetting("att_auto") == "true");
   fake::state().calls.clear();
-  dev->setGain(SOAPY_SDR_RX, 0, "ATT", -20.4); // restarts, manual attenuation, rounded to the 1 dB step
+  dev->setGain(SOAPY_SDR_RX, 0, "ATT", -20.4); // att_auto on: kept, not applied, no restart
+  CHECK(fake::state().calls.empty() && fake::state().auto_attenuation);
+  dev->writeSetting("att_auto", "false"); // restarts with the kept value, rounded to the 1 dB step
   CHECK(fake::state().calls == "StreamStop Stop CenterFreq AutoAtt RefLevel Att Preamp Run StreamStart ");
   CHECK(!fake::state().auto_attenuation && fake::state().attenuator_db == -20);
   CHECK(dev->getGain(SOAPY_SDR_RX, 0, "ATT") == -20); // read back from the device, same sign
-  dev->setGain(SOAPY_SDR_RX, 0, 60);
-  CHECK(dev->getGain(SOAPY_SDR_RX, 0, "ATT") == -13); // auto attenuation: what the device chose
-  dev->setGain(SOAPY_SDR_RX, 0, "ATT", -20);
+  dev->setGain(SOAPY_SDR_RX, 0, 60); // REF leaves the manual attenuation alone
+  CHECK(!fake::state().auto_attenuation && fake::state().attenuator_db == -20);
   dev->setGain(SOAPY_SDR_RX, 0, "ATT", -99);
   CHECK(fake::state().attenuator_db == -51);
   dev->setGain(SOAPY_SDR_RX, 0, "ATT", 10); // a positive gain is no attenuation
@@ -244,19 +246,15 @@ static void test_gain_elements() {
   fake::state().calls.clear();
   dev->setGain(SOAPY_SDR_RX, 0, "ATT", -51); // unchanged: no restart
   CHECK(fake::state().calls.empty());
-  dev->setGain(SOAPY_SDR_RX, 0, 40); // REF: back to auto attenuation, even at the same level
-  CHECK(fake::state().auto_attenuation);
-  dev->setGain(SOAPY_SDR_RX, 0, "ATT", -10);
+  dev->setGainMode(SOAPY_SDR_RX, 0, true); // the AGC moves REF only: the manual attenuation stays
   CHECK(!fake::state().auto_attenuation);
-  dev->setGainMode(SOAPY_SDR_RX, 0, true); // the AGC: back to auto attenuation
-  CHECK(fake::state().auto_attenuation);
   dev->setGainMode(SOAPY_SDR_RX, 0, false);
-  dev->setGain(SOAPY_SDR_RX, 0, "ATT", -10);
-  CHECK(!fake::state().auto_attenuation);
+  dev->writeSetting("att_auto", "true");
+  CHECK(fake::state().auto_attenuation && dev->getGain(SOAPY_SDR_RX, 0, "ATT") == -13); // what the device chose at -30 dBm
   dev->setGain(SOAPY_SDR_RX, 0, "NOPE", 3); // no throw
   dev->setGain(SOAPY_SDR_RX, 0, "PREAMP", 1); // gone
   dev->setGain(SOAPY_SDR_RX, 0, "ATT", std::nan(""));
-  CHECK(fake::state().attenuator_db == -10);
+  CHECK(fake::state().auto_attenuation);
   dev->closeStream(stream);
 }
 
@@ -264,7 +262,7 @@ static void test_gain_elements() {
 static void test_preamp_setting() {
   auto dev = open_device();
   auto const info = dev->getSettingInfo();
-  CHECK(info.size() == 1 && info[0].key == "preamp" && info[0].type == SoapySDR::ArgInfo::BOOL && info[0].value == "true" && info[0].name == "RF preamp");
+  CHECK(info.size() == 2 && info[1].key == "att_auto" && info[0].key == "preamp" && info[0].type == SoapySDR::ArgInfo::BOOL && info[0].value == "true" && info[0].name == "RF preamp");
   CHECK(dev->readSetting("preamp") == "true");
   auto *stream = dev->setupStream(SOAPY_SDR_RX, SOAPY_SDR_CS16);
   fake::state().signal.assign(4096, std::complex<float>(0, 0));
@@ -304,6 +302,7 @@ static void test_agc_ignores_setgain() {
   dev->setGain(SOAPY_SDR_RX, 0, "ATT", -30);
   CHECK(dev->getGain(SOAPY_SDR_RX, 0) == 60 && dev->getGain(SOAPY_SDR_RX, 0, "ATT") == 0);
   dev->setGainMode(SOAPY_SDR_RX, 0, false); // SDR++ then sets every element again
+  dev->writeSetting("att_auto", "false");
   dev->setGain(SOAPY_SDR_RX, 0, "REF", 20);
   dev->setGain(SOAPY_SDR_RX, 0, "ATT", -30);
   CHECK(dev->getGain(SOAPY_SDR_RX, 0) == 20 && dev->getGain(SOAPY_SDR_RX, 0, "ATT") == -30);
@@ -312,7 +311,7 @@ static void test_agc_ignores_setgain() {
 // Tracking generator as TX channel 0
 static void test_tracking_generator() {
   auto none = open_device(); // no hardware in the fake by default
-  CHECK(none->getNumChannels(SOAPY_SDR_TX) == 0 && none->listGains(SOAPY_SDR_TX, 0).empty() && none->getSettingInfo().size() == 1);
+  CHECK(none->getNumChannels(SOAPY_SDR_TX) == 0 && none->listGains(SOAPY_SDR_TX, 0).empty() && none->getSettingInfo().size() == 2);
   none->writeSetting("tg_enable", "true"); // ignored
   CHECK(!fake::state().tg_enabled);
   bool threw = false;
@@ -335,7 +334,7 @@ static void test_tracking_generator() {
   CHECK(range.minimum() == -43 && range.maximum() == -3);
   CHECK(!dev->hasGainMode(SOAPY_SDR_TX, 0));
   auto const info = dev->getSettingInfo();
-  CHECK(info.size() == 2 && info[1].key == "tg_enable" && info[1].type == SoapySDR::ArgInfo::BOOL && info[1].name == "Tracking generator output");
+  CHECK(info.size() == 3 && info[2].key == "tg_enable" && info[2].type == SoapySDR::ArgInfo::BOOL && info[2].name == "Tracking generator output");
   CHECK(dev->readSetting("tg_enable") == "false");
 
   // frequency: shared with RX
@@ -434,14 +433,14 @@ static void test_clock_source_and_time() {
 
 static void test_gnss_optional() {
   auto dev = open_device();
-  CHECK(dev->listTimeSources().empty() && dev->getSettingInfo().size() == 1);
+  CHECK(dev->listTimeSources().empty() && dev->getSettingInfo().size() == 2);
   dev->writeSetting("gnss_antenna_power", "true"); // no hardware: ignored
   CHECK(!fake::state().gnss_antenna_power);
   dev.reset();
   fake::reset();
   fake::state().gnss_installed = true;
   RsaDevice gnss({});
-  CHECK(gnss.getSettingInfo().size() == 3 && gnss.readSetting("gnss_antenna_power") == "false" && gnss.readSetting("gnss_system") == "gps+glonass");
+  CHECK(gnss.getSettingInfo().size() == 4 && gnss.readSetting("gnss_antenna_power") == "false" && gnss.readSetting("gnss_system") == "gps+glonass");
   CHECK((gnss.listTimeSources() == std::vector<std::string>{"internal", "gnss"}) && gnss.getTimeSource() == "internal");
   auto *stream = gnss.setupStream(SOAPY_SDR_RX, SOAPY_SDR_CS16, {}, {});
   fake::state().signal.assign(4096, std::complex<float>(0, 0));
