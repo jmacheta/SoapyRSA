@@ -1,0 +1,118 @@
+// SoapySDR::Device for a Tektronix RSA500A/300 series analyzer: one RX channel of IQ. See README.md for the mapping and the limits.
+#pragma once
+
+#include <SoapySDR/Device.hpp>
+
+#include <cstdint>
+#include <mutex>
+#include <string>
+#include <vector>
+
+#include "rsa_api.hpp"
+
+namespace soapy_rsa {
+
+inline constexpr double kBaseRate_Sps = 56e6;           // the IQ stream runs at 56 MS/s / 2^N, N 0..12
+inline constexpr double kBandwidthPerRate = 5.0 / 7.0; // 40 MHz at 56 MS/s
+inline constexpr double kMaxReference_dbm = 30;
+inline constexpr double kMinReference_dbm = -130;
+inline constexpr double kPreampMaxReference_dbm = -10; // preamp "auto": on at this reference level and below
+
+// {"driver": "rsa", "serial": ..., "type": ..., "label": ...} for each analyzer found; empty (logged once) when the library is not usable.
+SoapySDR::KwargsList find_devices(SoapySDR::Kwargs const &args);
+
+class RsaDevice final : public SoapySDR::Device {
+public:
+  explicit RsaDevice(SoapySDR::Kwargs const &args); // serial=..., ref_clock=internal|external, preamp=auto|on|off
+  ~RsaDevice() override;
+
+  std::string getDriverKey() const override { return "rsa"; }
+  std::string getHardwareKey() const override { return type_; }
+  SoapySDR::Kwargs getHardwareInfo() const override { return {{"serial", serial_}, {"api_version", api_version_}}; }
+
+  size_t getNumChannels(int direction) const override { return direction == SOAPY_SDR_RX ? 1 : 0; }
+  bool getFullDuplex(int, size_t) const override { return false; }
+
+  std::vector<std::string> getStreamFormats(int direction, size_t channel) const override;
+  std::string getNativeStreamFormat(int direction, size_t channel, double &fullScale) const override;
+  SoapySDR::Stream *setupStream(int direction, std::string const &format, std::vector<size_t> const &channels,
+                                SoapySDR::Kwargs const &args) override;
+  void closeStream(SoapySDR::Stream *stream) override;
+  size_t getStreamMTU(SoapySDR::Stream *stream) const override;
+  int activateStream(SoapySDR::Stream *stream, int flags, long long timeNs, size_t numElems) override;
+  int deactivateStream(SoapySDR::Stream *stream, int flags, long long timeNs) override;
+  int readStream(SoapySDR::Stream *stream, void *const *buffs, size_t numElems, int &flags, long long &timeNs, long timeoutUs) override;
+
+  std::vector<std::string> listAntennas(int direction, size_t channel) const override;
+  void setAntenna(int direction, size_t channel, std::string const &name) override;
+  std::string getAntenna(int, size_t) const override { return "RF"; }
+
+  std::vector<std::string> listGains(int direction, size_t channel) const override;
+  void setGain(int direction, size_t channel, std::string const &name, double value) override;
+  double getGain(int direction, size_t channel, std::string const &name) const override;
+  SoapySDR::Range getGainRange(int direction, size_t channel, std::string const &name) const override;
+
+  std::vector<std::string> listFrequencies(int direction, size_t channel) const override;
+  void setFrequency(int direction, size_t channel, std::string const &name, double frequency, SoapySDR::Kwargs const &args) override;
+  double getFrequency(int direction, size_t channel, std::string const &name) const override;
+  SoapySDR::RangeList getFrequencyRange(int direction, size_t channel, std::string const &name) const override;
+
+  std::vector<double> listSampleRates(int direction, size_t channel) const override;
+  void setSampleRate(int direction, size_t channel, double rate) override;
+  double getSampleRate(int direction, size_t channel) const override;
+
+  std::vector<double> listBandwidths(int direction, size_t channel) const override;
+  void setBandwidth(int direction, size_t channel, double bandwidth) override;
+  double getBandwidth(int direction, size_t channel) const override;
+
+  SoapySDR::ArgInfoList getSettingInfo() const override;
+  void writeSetting(std::string const &key, std::string const &value) override;
+  std::string readSetting(std::string const &key) const override;
+
+  // the Device versions without a component name call the ones below
+  using SoapySDR::Device::setGain;
+  using SoapySDR::Device::getGain;
+  using SoapySDR::Device::getGainRange;
+  using SoapySDR::Device::setFrequency;
+  using SoapySDR::Device::getFrequency;
+  using SoapySDR::Device::getFrequencyRange;
+
+private:
+  // all under mutex_ (the API is not documented thread safe; the caller changes settings from another thread than the reader)
+  void start();
+  void stop();
+  void apply_if_streaming(); // a setting changed: the API wants the device stopped for it, so a running stream restarts
+  bool preamp_on() const;
+  double block_time_ns() const;
+  void check(RSA_API::ReturnStatus status, char const *what) const;
+
+  Api const *api_ = nullptr;
+  std::string serial_{};
+  std::string type_{};
+  std::string api_version_{};
+  double max_frequency_hz_ = 0;
+  uint64_t tick_rate_ = 112000000; // REFTIME_GetTimestampRate
+
+  mutable std::mutex mutex_{};
+  double center_hz_ = 100e6;
+  double rate_ = 14e6;
+  double reference_dbm_ = -30;
+  std::string preamp_ = "auto"; // auto | on | off
+  bool external_reference_ = false;
+  bool applied_external_reference_ = false;
+
+  bool stream_open_ = false;
+  bool cf32_ = false;
+  bool streaming_ = false;
+  bool overrange_reported_ = false;
+  double active_reference_dbm_ = 0; // the reference level the running stream was started with
+  int buffer_pairs_ = 0;
+  std::vector<int16_t> raw_{};
+  size_t raw_pos_ = 0; // pairs of the last block already handed out
+  size_t raw_len_ = 0; // pairs in the last block
+  double scale_ = 0;   // scaleFactor of the last block: int16 to volts into 50 ohm
+  uint64_t block_ticks_ = 0;
+  bool overflow_ = false; // the last block follows lost samples
+};
+
+} // namespace soapy_rsa

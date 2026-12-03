@@ -1,0 +1,195 @@
+// RsaDevice against the fake RSA API (test/fake_rsa): no hardware, no SDK. What the real library does differently is in README.md.
+#include <SoapySDR/Formats.hpp>
+#include <SoapySDR/Logger.hpp>
+
+#include <cmath>
+#include <complex>
+#include <cstdio>
+#include <cstdlib>
+#include <memory>
+
+#include "fake_rsa.hpp"
+#include "rsa_device.hpp"
+
+using namespace soapy_rsa;
+namespace fake = fake_rsa;
+
+static int failures = 0;
+#define CHECK(cond) \
+  do { \
+    if(!(cond)) { \
+      std::printf("%s:%d: CHECK(%s) failed\n", __FILE__, __LINE__, #cond); \
+      ++failures; \
+    } \
+  } while(0)
+
+constexpr long kTimeout_us = 20000;
+
+// through the base class: it carries the default arguments of the Soapy calls
+static std::unique_ptr<SoapySDR::Device> open_device(SoapySDR::Kwargs args = {}) {
+  fake::reset();
+  return std::make_unique<RsaDevice>(args);
+}
+
+static void test_find() {
+  fake::reset();
+  auto const found = find_devices({});
+  CHECK(found.size() == 1);
+  CHECK(found[0].at("driver") == "rsa" && found[0].at("serial") == "B012345" && found[0].at("type") == "RSA507A");
+  CHECK(found[0].at("label") == "Tektronix RSA507A B012345");
+  CHECK(find_devices({{"serial", "other"}}).empty());
+}
+
+static void test_refuses_api_2() {
+  fake::reset();
+  fake::state().api_version = "2.0.0096";
+  auto const loaded = load_api();
+  CHECK(!loaded && loaded.error().find("2.0.0096") != std::string::npos);
+  fake::reset();
+  CHECK(load_api().has_value());
+}
+
+static void test_rates_gain_frequency() {
+  auto dev = open_device();
+  auto const rates = dev->listSampleRates(SOAPY_SDR_RX, 0);
+  CHECK(rates.size() == 13 && rates.front() == 56e6 / 4096 && rates.back() == 56e6);
+  dev->setSampleRate(SOAPY_SDR_RX, 0, 13.9e6); // nearest
+  CHECK(dev->getSampleRate(SOAPY_SDR_RX, 0) == 14e6);
+  CHECK(std::abs(dev->getBandwidth(SOAPY_SDR_RX, 0) - 10e6) < 1);
+  dev->setBandwidth(SOAPY_SDR_RX, 0, 1e6); // ignored
+  CHECK(dev->getSampleRate(SOAPY_SDR_RX, 0) == 14e6);
+  dev->setGain(SOAPY_SDR_RX, 0, 500);
+  CHECK(dev->getGain(SOAPY_SDR_RX, 0) == 160);
+  dev->setGain(SOAPY_SDR_RX, 0, 20);
+  CHECK(dev->getGain(SOAPY_SDR_RX, 0) == 20);
+  auto const range = dev->getFrequencyRange(SOAPY_SDR_RX, 0);
+  CHECK(range.size() == 1 && range[0].maximum() == 7.5e9 && range[0].minimum() == 9e3);
+  bool threw = false;
+  try {
+    dev->setFrequency(SOAPY_SDR_RX, 0, 8e9);
+  } catch(std::exception const &) {
+    threw = true;
+  }
+  CHECK(threw);
+  CHECK(dev->listAntennas(SOAPY_SDR_RX, 0) == std::vector<std::string>{"RF"});
+  CHECK(dev->getNumChannels(SOAPY_SDR_TX) == 0);
+}
+
+static void test_cf32_scale_and_timestamp() {
+  auto dev = open_device();
+  // 0 dBm into 50 ohm is |x| = 1 in the fake; the reference level is -30 dBm by default, so |x| = 1 is 30 dB over it: 31.6 in CF32
+  fake::state().signal.assign(16384, std::complex<float>(0.5F, 0));
+  fake::state().chunk = 4096;
+  dev->setSampleRate(SOAPY_SDR_RX, 0, 14e6);
+  auto *stream = dev->setupStream(SOAPY_SDR_RX, SOAPY_SDR_CF32);
+  CHECK(dev->activateStream(stream) == 0);
+  std::vector<std::complex<float>> buf(1000);
+  void *buffs[] = {buf.data()};
+  int flags = 0;
+  long long time_ns = 0;
+  int n = dev->readStream(stream, buffs, buf.size(), flags, time_ns, kTimeout_us);
+  CHECK(n == 1000);
+  CHECK((flags & SOAPY_SDR_HAS_TIME) != 0 && time_ns == 0);
+  CHECK(std::abs(buf[0].real() - 0.5F * std::sqrt(1000.0F)) < 0.01F && buf[0].imag() == 0);
+  // the rest of the 4096-pair block, then the next block: the timestamps follow the samples (14 MS/s)
+  n = dev->readStream(stream, buffs, buf.size(), flags, time_ns, kTimeout_us);
+  CHECK(n == 1000 && std::abs(time_ns - 1000 * 1e9 / 14e6) < 200);
+  dev->readStream(stream, buffs, buf.size(), flags, time_ns, kTimeout_us);
+  dev->readStream(stream, buffs, buf.size(), flags, time_ns, kTimeout_us); // 4000 pairs read
+  n = dev->readStream(stream, buffs, buf.size(), flags, time_ns, kTimeout_us); // 96 left of block 1, block 2 next call
+  CHECK(n == 96);
+  n = dev->readStream(stream, buffs, buf.size(), flags, time_ns, kTimeout_us);
+  CHECK(n == 1000 && std::abs(time_ns - 4096 * 1e9 / 14e6) < 200);
+  double full_scale = 0;
+  CHECK(dev->getNativeStreamFormat(SOAPY_SDR_RX, 0, full_scale) == SOAPY_SDR_CS16);
+  CHECK(std::abs(full_scale - 8192 * std::sqrt(1e-3)) < 1); // counts of a signal at -30 dBm
+  CHECK(dev->deactivateStream(stream) == 0);
+  dev->closeStream(stream);
+}
+
+static void test_cs16_timeout_and_overflow() {
+  auto dev = open_device();
+  fake::state().signal.assign(4096 * 4, std::complex<float>(0.25F, -0.25F));
+  fake::state().chunk = 4096;
+  // block 1 clean, block 2 lost samples, block 3 ADC over range (not a loss), block 4 clean
+  fake::state().status_per_call = {0, RSA_API::IQSTRM_STATUS_XFER_DISCONTINUITY, RSA_API::IQSTRM_STATUS_OVERRANGE, 0};
+  auto *stream = dev->setupStream(SOAPY_SDR_RX, SOAPY_SDR_CS16);
+  dev->activateStream(stream);
+  std::vector<int16_t> buf(2 * 8192);
+  void *buffs[] = {buf.data()};
+  int flags = 0;
+  long long time_ns = 0;
+  size_t total = 0;
+  int overflows = 0;
+  for(int i = 0; i < 5; ++i) {
+    int n = dev->readStream(stream, buffs, 8192, flags, time_ns, kTimeout_us);
+    if(n == SOAPY_SDR_OVERFLOW) {
+      ++overflows;
+    } else {
+      CHECK(n == 4096);
+      CHECK(buf[0] == 2048 && buf[1] == -2048);
+      total += static_cast<size_t>(n);
+    }
+  }
+  CHECK(total == 4 * 4096 && overflows == 1);
+  CHECK(dev->readStream(stream, buffs, 8192, flags, time_ns, kTimeout_us) == SOAPY_SDR_TIMEOUT);
+  dev->closeStream(stream);
+}
+
+static void test_restart_on_setting_change() {
+  auto dev = open_device();
+  fake::state().signal.assign(4096, std::complex<float>(0, 0));
+  auto *stream = dev->setupStream(SOAPY_SDR_RX, SOAPY_SDR_CS16);
+  CHECK(fake::state().calls.find("Run") == std::string::npos); // nothing before the stream starts
+  dev->setGain(SOAPY_SDR_RX, 0, 60);                           // not streaming: stored only
+  dev->setFrequency(SOAPY_SDR_RX, 0, 868e6);
+  CHECK(fake::state().calls.find("Run") == std::string::npos);
+  dev->activateStream(stream);
+  CHECK(fake::state().center_hz == 868e6 && fake::state().reference_dbm == -30 && fake::state().preamp); // auto: on at -30 dBm
+  fake::state().calls.clear();
+  dev->setGain(SOAPY_SDR_RX, 0, 20); // reference level +10 dBm: preamp auto off
+  CHECK(fake::state().calls == "StreamStop Stop CenterFreq RefLevel Preamp Run StreamStart ");
+  CHECK(fake::state().reference_dbm == 10 && !fake::state().preamp);
+  dev->writeSetting("preamp", "on");
+  CHECK(fake::state().preamp && dev->readSetting("preamp") == "on");
+  dev->writeSetting("ref_clock", "external");
+  CHECK(fake::state().ext_ref == 1);
+  dev->setSampleRate(SOAPY_SDR_RX, 0, 56e6);
+  CHECK(std::abs(fake::state().requested_bandwidth_hz - 40e6) < 1);
+  fake::state().calls.clear();
+  dev->setGain(SOAPY_SDR_RX, 0, 20); // unchanged: no restart
+  CHECK(fake::state().calls.empty());
+  dev->deactivateStream(stream);
+  CHECK(!fake::state().running);
+  dev->closeStream(stream);
+}
+
+static void test_one_device_and_disconnect() {
+  fake::reset();
+  {
+    RsaDevice dev({});
+    CHECK(fake::state().connected);
+    bool threw = false;
+    try {
+      RsaDevice second({});
+    } catch(std::runtime_error const &) {
+      threw = true;
+    }
+    CHECK(threw);
+    CHECK(find_devices({}).size() == 1); // from memory: no Search while open
+  }
+  CHECK(!fake::state().connected);
+}
+
+int main() {
+  SoapySDR::setLogLevel(SOAPY_SDR_ERROR);
+  test_find();
+  test_refuses_api_2();
+  test_rates_gain_frequency();
+  test_cf32_scale_and_timestamp();
+  test_cs16_timeout_and_overflow();
+  test_restart_on_setting_change();
+  test_one_device_and_disconnect();
+  std::printf(failures == 0 ? "all tests passed\n" : "%d checks failed\n", failures);
+  return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
+}
