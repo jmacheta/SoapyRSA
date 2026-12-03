@@ -45,8 +45,8 @@ needs
 
     export SOAPY_SDR_PLUGIN_PATH=$HOME/.local/lib/SoapySDR/modules0.8
 
-`SoapySDRUtil --info` then lists the module. `--find=driver=rsa` and `--probe=driver=rsa` answer without connecting to
-the analyzer, while the first stream also pays for the connection:
+`SoapySDRUtil --info` then lists the module. `--find=driver=rsa` answers without connecting to the analyzer, while
+`--probe=driver=rsa` asks for the TX channel and so connects, as does the first stream:
 
     SoapySDRUtil --args=driver=rsa --rate=14e6 --direction=RX --channels=0
 
@@ -118,7 +118,8 @@ has no signal, the API reports "Local oscillator did not achieve lock", and the 
 source. `getHardwareTime` returns the analyzer's 112 MHz timestamp counter in nanoseconds. There is no
 `setHardwareTime`, because the API can only map that counter to wall time, not set it. Units with GNSS add the settings
 `gnss_antenna_power` and `gnss_system` and the time source `gnss`, which aligns the time reference to GNSS. The receiver
-is switched on only when one of these or the clock source `gnss` is used.
+is switched on only by `gnss_antenna_power`, the time source `gnss` or the clock source `gnss`; `gnss_system` alone
+only picks the constellation for when it runs.
 
 The TX channel exists only when the unit reports a tracking generator. The generator outputs a CW at the analyzer's
 center frequency and transmits no samples, so TX `getFrequency` returns the shared center and TX `setFrequency` retunes
@@ -155,10 +156,10 @@ and both `external_power` and `battery_percent` failed on the tested unit.
 ## Connecting costs seconds
 
 Connecting takes several seconds ([measured](rsa507a.md#the-vendor-library)), so making the device does not connect.
-Everything a host asks while it only looks at the device, from the gain ranges and rates to the RX setters, is answered
-without the hardware, so selecting the analyzer in SDR++ costs nothing. The first stream connects, and so do
-`getHardwareTime`, the sensors that ask the analyzer, the tracking generator and the GNSS sources; settings made before
-are applied when the stream starts.
+What a host asks about the RX side, from the gain ranges and rates to the RX setters, is answered without the
+hardware, so selecting the analyzer in SDR++ costs nothing. The first stream connects, and so do `getHardwareTime`, the
+sensors that ask the analyzer, the GNSS sources and every question about the TX side, because only the connection tells
+whether the tracking generator exists; settings made before are applied when the stream starts.
 
 Closing the device stops the stream and the tracking generator and switches off the GNSS receiver and the external
 reference, but the connection stays open for 30 s, and a new device for the same serial reuses it without the wait. A
@@ -174,7 +175,7 @@ The vendor API allows one analyzer per process, and a device counts as soon as i
 and, alongside it, one TX stream for the tracking generator.
 
 The API wants the analyzer stopped for every setting change, so `setFrequency`, `setGain`, `setSampleRate`, the clock
-source and the settings restart a running stream, and the samples in between are lost without a flag. A frequency or
+source and the RX settings restart a running stream, and the samples in between are lost without a flag. A frequency or
 rate change costs the better part of a second or more, a gain change only milliseconds
 ([measured](rsa507a.md#streaming)), and settings made before `activateStream` cost nothing extra.
 
