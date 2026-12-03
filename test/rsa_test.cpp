@@ -178,6 +178,41 @@ static void test_one_device_and_disconnect() {
   CHECK(!fake::state().connected);
 }
 
+// AGC: a strong signal raises the reference level at once, a weak one lowers it after 1 s of stream; the bandwidth is no setting
+static void test_agc_and_bandwidth() {
+  auto dev = open_device();
+  CHECK(dev->listBandwidths(SOAPY_SDR_RX, 0).empty());
+  CHECK(dev->hasGainMode(SOAPY_SDR_RX, 0) && !dev->getGainMode(SOAPY_SDR_RX, 0));
+  dev->setSampleRate(SOAPY_SDR_RX, 0, 3.5e6); // the lowest rate of the fake: 1 s of stream is 3.5 M samples
+  auto read_all = [&](size_t samples) {
+    auto *stream = dev->setupStream(SOAPY_SDR_RX, SOAPY_SDR_CF32);
+    dev->setGainMode(SOAPY_SDR_RX, 0, true);
+    dev->activateStream(stream);
+    std::vector<float> buf(2 * 4096);
+    void *buffs[] = {buf.data()};
+    int flags = 0;
+    long long time_ns = 0;
+    for(size_t got = 0; got < samples;) {
+      int const n = dev->readStream(stream, buffs, 4096, flags, time_ns, kTimeout_us);
+      if(n == SOAPY_SDR_TIMEOUT) {
+        break;
+      }
+      got += n > 0 ? static_cast<size_t>(n) : 0;
+    }
+    dev->closeStream(stream);
+  };
+  dev->setGain(SOAPY_SDR_RX, 0, 60); // reference level -30 dBm
+  fake::state().signal.assign(8 * 4096, std::complex<float>(0.1F, 0.0F)); // -20 dBm
+  read_all(4096);
+  CHECK(fake::state().reference_dbm == -10); // -30 -> -20 (peak +10 dBFS) -> -10 (peak 0 dBFS > -1) -> stays (-10 dBFS)
+  CHECK(dev->getGain(SOAPY_SDR_RX, 0) == 40);
+  fake::reset();
+  fake::state().signal.assign(7700000, std::complex<float>(0.001F, 0.0F)); // -60 dBm
+  dev->setGain(SOAPY_SDR_RX, 0, 60);
+  read_all(7700000);
+  CHECK(fake::state().reference_dbm == -42); // -30 dBFS for 1 s: -6 dB; -24 dBFS for 1 s: -6 dB; 0.2 s left
+}
+
 int main() {
   SoapySDR::setLogLevel(SOAPY_SDR_ERROR);
   test_find();
@@ -187,6 +222,7 @@ int main() {
   test_cs16_timeout_and_overflow();
   test_restart_on_setting_change();
   test_one_device_and_disconnect();
+  test_agc_and_bandwidth();
   std::printf(failures == 0 ? "all tests passed\n" : "%d checks failed\n", failures);
   return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }

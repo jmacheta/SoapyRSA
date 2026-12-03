@@ -9,6 +9,7 @@
 #include <cstring>
 #include <format>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <thread>
 #include <utility>
@@ -279,6 +280,10 @@ int RsaDevice::readStream(SoapySDR::Stream *, void *const *buffs, size_t numElem
           if((status_bits & IQSTRM_STATUS_OVERRANGE) != 0 && !std::exchange(overrange_reported_, true)) {
             SoapySDR_log(SOAPY_SDR_WARNING, "RSA: ADC over range (raise the reference level: lower the gain)");
           }
+          if(agc_) {
+            agc_update((status_bits & IQSTRM_STATUS_OVERRANGE) != 0);
+            continue; // from the top: this block, or after a restart (the block dropped) the next one
+          }
         }
       }
       if(raw_pos_ < raw_len_) {
@@ -341,6 +346,46 @@ double RsaDevice::getGain(int, size_t, std::string const &) const {
   return kMaxReference_dbm - reference_dbm_;
 }
 
+bool RsaDevice::hasGainMode(int, size_t) const { return true; }
+
+void RsaDevice::setGainMode(int, size_t, bool automatic) {
+  std::lock_guard lock(mutex_);
+  agc_ = automatic;
+  agc_peak_dbfs_ = -200;
+  agc_seconds_ = 0;
+}
+
+bool RsaDevice::getGainMode(int, size_t) const {
+  std::lock_guard lock(mutex_);
+  return agc_;
+}
+
+void RsaDevice::agc_update(bool overrange) {
+  int16_t peak = 0;
+  for(auto const v : std::span(raw_).first(2 * raw_len_)) {
+    peak = std::max<int16_t>(peak, static_cast<int16_t>(std::min(std::abs(static_cast<int>(v)), 32767)));
+  }
+  double const reference_v = std::sqrt(50.0 * 1e-3 * std::pow(10.0, active_reference_dbm_ / 10.0));
+  double const peak_dbfs = 20.0 * std::log10(std::max(static_cast<double>(peak) * scale_, 1e-12) / reference_v);
+  agc_peak_dbfs_ = std::max(agc_peak_dbfs_, peak_dbfs);
+  agc_seconds_ += static_cast<double>(raw_len_) / rate_;
+  double reference = reference_dbm_;
+  if(overrange || peak_dbfs > -1.0) {
+    reference = std::min(reference_dbm_ + 10.0, kMaxReference_dbm);
+  } else if(agc_seconds_ >= 1.0) {
+    reference = agc_peak_dbfs_ < kAgcReleaseDbfs ? std::max(reference_dbm_ - 6.0, kAgcMinReference_dbm) : reference_dbm_;
+    agc_peak_dbfs_ = -200;
+    agc_seconds_ = 0;
+  }
+  if(reference != reference_dbm_) {
+    SoapySDR_logf(SOAPY_SDR_DEBUG, "RSA AGC: peak %.1f dBFS, reference level %g -> %g dBm", peak_dbfs, reference_dbm_, reference);
+    reference_dbm_ = reference;
+    agc_peak_dbfs_ = -200;
+    agc_seconds_ = 0;
+    apply_if_streaming();
+  }
+}
+
 SoapySDR::Range RsaDevice::getGainRange(int, size_t, std::string const &) const { return {0, kMaxReference_dbm - kMinReference_dbm, 1}; }
 
 std::vector<std::string> RsaDevice::listFrequencies(int, size_t) const { return {"RF"}; }
@@ -400,16 +445,13 @@ double RsaDevice::getSampleRate(int, size_t) const {
   return rate_;
 }
 
-// The bandwidth follows the rate (5/7 of it), so it is not a setting of its own
-std::vector<double> RsaDevice::listBandwidths(int, size_t) const {
-  auto rates = listSampleRates(SOAPY_SDR_RX, 0);
-  std::ranges::for_each(rates, [](double &r) { r *= kBandwidthPerRate; });
-  return rates;
-}
+// The API ties the bandwidth to the rate (5/7 of it, pairs of 56e6/2^N): no bandwidth of its own. An empty list tells clients there is
+// nothing to choose (SDR++ hides the selector); a narrower bandwidth comes with a lower sample rate.
+std::vector<double> RsaDevice::listBandwidths(int, size_t) const { return {}; }
 
 void RsaDevice::setBandwidth(int, size_t, double bandwidth) {
   if(bandwidth > 0) { // 0 means automatic to some clients
-    SoapySDR_logf(SOAPY_SDR_INFO, "RSA: bandwidth %g Hz ignored, it is 5/7 of the sample rate (set the rate)", bandwidth);
+    SoapySDR_logf(SOAPY_SDR_DEBUG, "RSA: bandwidth %g Hz ignored, it is 5/7 of the sample rate (set the rate)", bandwidth);
   }
 }
 

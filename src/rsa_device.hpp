@@ -17,6 +17,12 @@ inline constexpr double kBandwidthPerRate = 5.0 / 7.0; // 40 MHz at 56 MS/s
 inline constexpr double kMaxReference_dbm = 30;
 inline constexpr double kMinReference_dbm = -130;
 inline constexpr double kPreampMaxReference_dbm = -10; // preamp "auto": on at this reference level and below
+// AGC: attack (+10 dB) at once when the block peak is over -1 dBFS or the ADC is over range; release (-6 dB) when the peak stayed under -16 dBFS
+// for 1 s. The gap (15 dB) holds the attack step plus a margin, so the two do not alternate; a wider one (-25 dBFS, tried) left the level at
+// -6 dBm on the bench, above the preamp threshold. Never under -50 dBm, where the noise floor with the preamp stops falling (measured -82.5
+// dBm/2 MHz at -30, -84 at -40 and -50).
+inline constexpr double kAgcMinReference_dbm = -50;
+inline constexpr double kAgcReleaseDbfs = -16;
 
 // {"driver": "rsa", "serial": ..., "type": ..., "label": ...} for each analyzer found; empty (logged once) when the library is not usable.
 SoapySDR::KwargsList find_devices(SoapySDR::Kwargs const &args);
@@ -50,6 +56,9 @@ public:
   std::vector<std::string> listGains(int direction, size_t channel) const override;
   void setGain(int direction, size_t channel, std::string const &name, double value) override;
   double getGain(int direction, size_t channel, std::string const &name) const override;
+  bool hasGainMode(int direction, size_t channel) const override;
+  void setGainMode(int direction, size_t channel, bool automatic) override;
+  bool getGainMode(int direction, size_t channel) const override;
   SoapySDR::Range getGainRange(int direction, size_t channel, std::string const &name) const override;
 
   std::vector<std::string> listFrequencies(int direction, size_t channel) const override;
@@ -113,6 +122,10 @@ private:
   double scale_ = 0;   // scaleFactor of the last block: int16 to volts into 50 ohm
   uint64_t block_ticks_ = 0;
   bool overflow_ = false; // the last block follows lost samples
+  bool agc_ = false;
+  double agc_peak_dbfs_ = -200; // highest block peak since the last AGC step
+  double agc_seconds_ = 0;      // stream time since the last AGC step
+  void agc_update(bool overrange); // after a new block, mutex held; may restart the stream
 };
 
 } // namespace soapy_rsa

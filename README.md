@@ -41,8 +41,8 @@ Device arguments: `serial=B010676` (default: the first found), `ref_clock=intern
 | Soapy | Mapping |
 | --- | --- |
 | Sample rate | the nearest of 56e6 / 2^N (a warning when it was not exact) |
-| Bandwidth | read only (5/7 of the rate); `setBandwidth` is ignored with a log, set the rate instead |
-| Gain `REF` (0..160 dB) | headroom under the highest reference level: reference level = +30 dBm - gain (default gain 60 = -30 dBm). No AGC |
+| Bandwidth | not a setting: the API ties it to the rate (5/7 of it). `listBandwidths` is empty (SDR++ hides its selector), `setBandwidth` is ignored, `getBandwidth` gives 5/7 of the rate; a narrower bandwidth comes with a lower rate |
+| Gain `REF` (0..160 dB) | headroom under the highest reference level: reference level = +30 dBm - gain (default gain 60 = -30 dBm). Gain mode automatic (AGC, `setGainMode`): +10 dB reference level at once when a block peaks over -1 dBFS or the ADC is over range, -6 dB after 1 s with the peak under -16 dBFS, never under -50 dBm; each step restarts the stream (about 10 ms). On the bench (2.4 GHz, peaks of about -30 dBm) it settles at -18 to -20 dBm from either end |
 | Setting `preamp` | `auto` (default): RF preamp on at reference level <= -10 dBm (gain >= 40), where it lowers the noise floor by up to 19 dB (-65 to -82 dBm per 2 MHz at 2.4 GHz); `on`, `off` |
 | Setting `ref_clock` | `internal` or `external` (10 MHz input) |
 | Formats | `CS16` (native, the int16 of the API) and `CF32` |
