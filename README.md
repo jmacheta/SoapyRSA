@@ -58,9 +58,16 @@ Device arguments: `serial=B010676` (default: the first found), `ref_clock=intern
 | `readStream` | `SOAPY_SDR_HAS_TIME` with the 112 MHz hardware timestamp of the first returned sample; `SOAPY_SDR_OVERFLOW` (no samples) ahead of a block that follows lost samples; `SOAPY_SDR_TIMEOUT` after `timeoutUs` |
 | `activateStream` | no flags (no timed start, no burst) |
 
+## Connect and keep-alive
+
+- **Lazy connect.** `DEVICE_Connect` takes about 4 s, so `make` does not call it: it validates the arguments and takes the model from the search (`type`). The first call that needs the hardware connects: `activateStream`, `readSensor` (except `adc_overrange`, `reference_level_dbm`), `getHardwareTime`, the tracking generator (`getNumChannels(TX)`, TX antennas, gains and streams, `tg_enable`), clock or time source `gnss`. Antennas, gains and ranges, rates, bandwidths, gain mode, frequency range, setting info and all setters of RX settings answer from static knowledge, so a host that only probes a device (SDR++ at selection) costs nothing. Settings set before the connection are applied by the first `activateStream`.
+- **Optional hardware** (tracking generator, GNSS) is only known after the connection. The settings `tg_enable`, `gnss_antenna_power`, `gnss_system` and the sensor `gnss_locked` are always listed (the description says which option they need); on a unit without the option they are logged and ignored. `listClockSources` and `listTimeSources` offer `gnss` only once the connection told the unit has it.
+- **Keep-alive.** When the device is destroyed the stream and the tracking generator stop (and the GNSS receiver and external reference are switched off), but the connection stays for 30 s (`kKeepAlive`). A new device of the same serial within that time reuses it with no connect (and `find` lists it from memory: searching while connected is not known to be safe). After the idle time a background thread disconnects; so does the process exit (static destructor, which joins the thread, so a quit takes up to the first disconnect, 4 s). A `make` of another serial disconnects the held one first. While it is held, no other process can open the analyzer (a second process says "Failure to claim Tektronix USB interface" for up to 30 s).
+- **libusb log.** The vendor library prints `libusb: error [do_close] Device handle closed while transfer was still being processed` at each disconnect. The module sets `LIBUSB_DEBUG=0` (unless the user set it) before the library loads. This is process-wide: other libusb users in the same host lose their libusb log too.
+
 ## Limits
 
-- **RX channel plus the tracking generator as TX, one device per process** (the API allows one), one open stream.
+- **RX channel plus the tracking generator as TX, one device per process** (the API allows one; a device that is not connected yet counts), one open stream.
 - **Retune restarts the stream.** The API wants the device stopped for every setting, so `setFrequency`, `setGain` (any element), `setSampleRate`, the clock source and the settings stop
   and restart the stream when it runs (the samples in between are lost, not flagged). Measured on the RSA507A (14 MS/s, 5 retunes each, set call until the first
   samples): frequency about 0.6 s (the first one up to 1.4 s), sample rate about 1.6 s, gain about 10 ms. Settings made before

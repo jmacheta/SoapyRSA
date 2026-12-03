@@ -4,6 +4,7 @@
 
 #ifndef SOAPY_RSA_FAKE
 #include <dlfcn.h>
+#include <cstdlib>
 #endif
 
 namespace soapy_rsa {
@@ -16,6 +17,11 @@ std::expected<Api, std::string> load_api() {
 #else
   // libRSA_API.so exports about 900 boost symbols that clash with host applications (libuhd, ...): RTLD_DEEPBIND keeps its own. It leaves the
   // cyusb symbols undefined, so libcyusb_shared.so (next to it) goes in first, global, and needs libusb.
+  // The vendor library closes its USB handle with transfers still in flight and libusb then prints "Device handle closed while transfer was
+  // still being processed" for each one at every disconnect. libusb reads LIBUSB_DEBUG when the library initialises it, so it is set before
+  // anything is loaded. It is process-wide: every libusb user of the host (other SDR sources) loses its log output too. A value the user set
+  // stays.
+  setenv("LIBUSB_DEBUG", "0", 0);
   std::string const library = SOAPY_RSA_LIBRARY;
   std::string const cyusb = library.substr(0, library.rfind('/') + 1) + "libcyusb_shared.so";
   dlopen("libstdc++.so.6", RTLD_NOW | RTLD_GLOBAL); // cyusb needs its typeinfo; a host that loads modules RTLD_LOCAL (python) has none global

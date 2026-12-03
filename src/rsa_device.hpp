@@ -32,6 +32,13 @@ inline constexpr double kAgcReleaseDbfs = -16;
 inline constexpr double kAgcTargetDbfs = -10;
 inline constexpr double kAgcReleaseSeconds = 0.25;
 
+// After the last device is destroyed the connection is kept this long (disconnecting costs 4 s, connecting 4 s): a new device of the same
+// serial within the time reuses it. A different serial, or the process exit, disconnects at once.
+inline constexpr std::chrono::seconds kKeepAlive{30};
+// Test hooks: the idle time (0: disconnect when the device goes), and a disconnect now of the held connection
+void set_keep_alive(std::chrono::milliseconds idle);
+void drop_connection();
+
 // {"driver": "rsa", "serial": ..., "type": ..., "label": ...} for each analyzer found; empty (logged once) when the library is not usable.
 SoapySDR::KwargsList find_devices(SoapySDR::Kwargs const &args);
 
@@ -45,7 +52,7 @@ public:
   SoapySDR::Kwargs getHardwareInfo() const override { return {{"serial", serial_}, {"api_version", api_version_}}; }
 
   // TX is the tracking generator (CW at the centre frequency), only when the hardware is installed
-  size_t getNumChannels(int direction) const override { return direction == SOAPY_SDR_RX ? 1 : (tg_installed_ ? 1 : 0); }
+  size_t getNumChannels(int direction) const override; // TX connects: only the hardware knows about the tracking generator
   bool getFullDuplex(int, size_t) const override { return false; }
 
   std::vector<std::string> getStreamFormats(int direction, size_t channel) const override;
@@ -115,6 +122,11 @@ public:
   using SoapySDR::Device::getFrequencyRange;
 
 private:
+  // Everything answered from static knowledge needs no connection; the first call that touches the API connects (connect()).
+  void connect() const;          // mutex_ held; throws
+  bool tg_available() const;     // mutex_ held; connects, false (logged) when that fails or the unit has no tracking generator
+  std::vector<std::string> clock_sources() const;
+  std::vector<std::string> time_sources() const;
   // all under mutex_ (the API is not documented thread safe; the caller changes settings from another thread than the reader)
   void start();
   void stop();
@@ -133,7 +145,9 @@ private:
   std::string type_{};
   std::string api_version_{};
   double max_frequency_hz_ = 0;
-  uint64_t tick_rate_ = 112000000; // REFTIME_GetTimestampRate
+  FoundDevice found_{};
+  mutable uint64_t tick_rate_ = 112000000; // REFTIME_GetTimestampRate
+  mutable bool connected_ = false;
 
   mutable std::mutex mutex_{};
   double center_hz_ = 100e6;
@@ -142,7 +156,7 @@ private:
   bool preamp_ = true; // true: on at reference level <= kPreampMaxReference_dbm; false: always off
   std::string clock_ = "internal"; // internal | external | gnss
   std::string applied_clock_ = "internal";
-  bool gnss_installed_ = false;
+  mutable bool gnss_installed_ = false; // known after connect
   bool attenuation_auto_ = true; // setting att_auto: the API picks the attenuator for the reference level; ATT is then kept, not applied
   double attenuation_db_ = 0;    // the manual attenuation (ATT), applied when att_auto is false
   bool att_ignored_logged_ = false;
@@ -151,10 +165,11 @@ private:
   std::string gnss_system_ = "gps+glonass";
   bool gnss_time_ = false;          // time source gnss
   bool applied_gnss_ = false;
+  bool gnss_missing_logged_ = false;
   bool overrange_ = false;       // the last block was over range
 
   // Tracking generator (TX channel 0): a CW at the shared centre frequency; the TX stream only switches it and discards the samples
-  bool tg_installed_ = false;
+  mutable bool tg_installed_ = false; // known after connect
   bool tg_enable_ = false; // setting tg_enable
   double tg_level_dbm_ = -20;
   bool tx_open_ = false;

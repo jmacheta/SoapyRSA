@@ -5,6 +5,8 @@
 
 #include <algorithm>
 #include <chrono>
+#include <condition_variable>
+#include <mutex>
 #include <cmath>
 #include <cstring>
 #include <format>
@@ -52,24 +54,188 @@ std::optional<bool> parse_bool(std::string_view value, bool legacy_preamp = fals
 
 constexpr double rate_of(int n) { return kBaseRate_Sps / static_cast<double>(1 << n); }
 
-// The analyzer takes one device per process: an open one is listed from memory (searching while connected is not known to be safe).
-std::mutex open_mutex;
-std::optional<FoundDevice> open_device;
+void check_status(Api const &api, ReturnStatus status, char const *what) {
+  if(status != noError) {
+    throw std::runtime_error(std::format("RSA {} failed: {} ({})", what, api.DEVICE_GetErrorString(status), static_cast<int>(status)));
+  }
+}
+
+struct Link {
+  FoundDevice device;
+  bool gnss = false;
+  bool tg = false;
+  uint64_t tick_rate = 112000000;
+};
+
+// The process-wide owner of the connection. The analyzer takes one device per process, and connecting and disconnecting cost about 4 s each
+// (the first disconnect; 0.2 s later), so the connection outlives the device: after the last one goes it is kept for `idle` and a device of
+// the same serial reuses it. A background thread disconnects after the idle time; the destructor (process exit, or dlclose of the module)
+// joins it and disconnects. Searching while connected is not known to be safe: a held or open one is listed from memory.
+class Holder {
+public:
+  // Built after api() so that it is destroyed before it: the destructor uses the functions
+  Holder() { (void)api(); }
+  ~Holder() {
+    thread_.request_stop();
+    if(thread_.joinable()) {
+      thread_.join();
+    }
+    std::lock_guard lock(m_);
+    disconnect();
+  }
+  Holder(Holder const &) = delete;
+  Holder &operator=(Holder const &) = delete;
+
+  // A device is made: the analyzer to use (from memory when held), and nobody else may have one. A held connection of another serial goes.
+  std::expected<FoundDevice, std::string> claim(std::string const &serial) {
+    std::lock_guard lock(m_);
+    if(alive_) {
+      return std::unexpected("RSA: a device is already open in this process (the API allows one)");
+    }
+    if(link_ && !serial.empty() && serial != link_->device.serial) {
+      disconnect();
+    }
+    FoundDevice chosen{};
+    if(link_) {
+      chosen = link_->device;
+    } else {
+      auto const devices = search();
+      if(!devices) {
+        return std::unexpected("RSA: " + devices.error());
+      }
+      auto const it = std::ranges::find_if(*devices, [&](FoundDevice const &d) { return serial.empty() || d.serial == serial; });
+      if(it == devices->end()) {
+        return std::unexpected(serial.empty() ? "RSA: no device found" : "RSA: no device with serial " + serial);
+      }
+      chosen = *it;
+    }
+    alive_ = true;
+    ++generation_;
+    cv_.notify_all();
+    return chosen;
+  }
+
+  // The device needs the hardware: the held connection, or a new one (about 4 s). Throws.
+  Link connect(Api const &api, FoundDevice const &want) {
+    std::lock_guard lock(m_);
+    if(link_) {
+      SoapySDR_log(SOAPY_SDR_DEBUG, "RSA: reusing the held connection");
+      return *link_;
+    }
+    auto const devices = search(); // the id may differ from the one of claim()
+    if(!devices) {
+      throw std::runtime_error("RSA: " + devices.error());
+    }
+    auto const it = std::ranges::find(*devices, want.serial, &FoundDevice::serial);
+    if(it == devices->end()) {
+      throw std::runtime_error("RSA: no device with serial " + want.serial);
+    }
+    check_status(api, api.DEVICE_Connect(it->id), "DEVICE_Connect");
+    Link link{*it};
+    try {
+      check_status(api, api.CONFIG_Preset(), "CONFIG_Preset"); // never ALIGN_RunAlignment: it shifted the levels by -5.6 dB until the USB cable was replugged
+      check_status(api, api.REFTIME_GetTimestampRate(&link.tick_rate), "REFTIME_GetTimestampRate");
+      bool gnss = false;
+      link.gnss = api.GNSS_GetHwInstalled(&gnss) == noError && gnss;
+      bool tg = false;
+      link.tg = api.TRKGEN_GetHwInstalled(&tg) == noError && tg;
+      if(link.tg) {
+        api.TRKGEN_SetEnable(false); // never transmit unless asked
+      }
+    } catch(...) {
+      api.DEVICE_Disconnect();
+      throw;
+    }
+    api_ = &api;
+    link_ = link;
+    return link;
+  }
+
+  // The device is gone (stream and generator already stopped): keep the connection for the idle time
+  void release() {
+    std::lock_guard lock(m_);
+    alive_ = false;
+    ++generation_;
+    until_ = std::chrono::steady_clock::now() + idle_;
+    if(!link_) {
+      return;
+    }
+    if(idle_ == std::chrono::milliseconds::zero()) {
+      disconnect();
+    } else {
+      if(!thread_.joinable()) {
+        thread_ = std::jthread([this](std::stop_token stop) { run(stop); });
+      }
+      cv_.notify_all();
+    }
+  }
+
+  void set_idle(std::chrono::milliseconds idle) {
+    std::lock_guard lock(m_);
+    idle_ = idle;
+  }
+
+  void drop() {
+    std::lock_guard lock(m_);
+    disconnect();
+  }
+
+  std::optional<FoundDevice> connected() {
+    std::lock_guard lock(m_);
+    return link_ ? std::optional(link_->device) : std::nullopt;
+  }
+
+private:
+  void disconnect() { // m_ held
+    if(link_) {
+      api_->DEVICE_Disconnect();
+      link_.reset();
+    }
+  }
+
+  void run(std::stop_token stop) {
+    std::unique_lock lock(m_);
+    while(!stop.stop_requested()) {
+      if(!cv_.wait(lock, stop, [&] { return link_ && !alive_; })) {
+        return;
+      }
+      auto const seen = generation_;
+      if(!cv_.wait_until(lock, stop, until_, [&] { return generation_ != seen; }) && !stop.stop_requested()) {
+        disconnect(); // idle for the whole time
+      }
+    }
+  }
+
+  std::mutex m_{};
+  std::condition_variable_any cv_{};
+  Api const *api_ = nullptr;
+  std::optional<Link> link_{};
+  bool alive_ = false; // a device exists (connected or not)
+  unsigned generation_ = 0;
+  std::chrono::milliseconds idle_ = kKeepAlive;
+  std::chrono::steady_clock::time_point until_{};
+  std::jthread thread_{}; // last: started on the first release
+};
+
+Holder &holder() {
+  static Holder instance;
+  return instance;
+}
 
 } // namespace
+
+void set_keep_alive(std::chrono::milliseconds idle) { holder().set_idle(idle); }
+void drop_connection() { holder().drop(); }
 
 SoapySDR::KwargsList find_devices(SoapySDR::Kwargs const &args) {
   static bool reported = false;
   std::vector<FoundDevice> found{};
-  {
-    std::lock_guard lock(open_mutex);
-    if(open_device) {
-      found.push_back(*open_device);
-    } else if(auto searched = search()) {
-      found = std::move(*searched);
-    } else if(!std::exchange(reported, true)) {
-      SoapySDR_logf(SOAPY_SDR_WARNING, "RSA: %s", searched.error().c_str());
-    }
+  if(auto const held = holder().connected()) {
+    found.push_back(*held);
+  } else if(auto searched = search()) {
+    found = std::move(*searched);
+  } else if(!std::exchange(reported, true)) {
+    SoapySDR_logf(SOAPY_SDR_WARNING, "RSA: %s", searched.error().c_str());
   }
   SoapySDR::KwargsList result{};
   for(auto const &device : found) {
@@ -105,64 +271,83 @@ RsaDevice::RsaDevice(SoapySDR::Kwargs const &args) {
     SoapySDR_logf(SOAPY_SDR_WARNING, "RSA: preamp=%s is not true or false, ignored", get("preamp", "").c_str());
   }
 
-  std::lock_guard open_lock(open_mutex);
-  if(open_device) {
-    throw std::runtime_error("RSA: a device is already open in this process (the API allows one)");
+  // No connection yet (it costs 4 s): the hardware is touched by the first call that needs it. The type gives the model, so the frequency range.
+  auto const chosen = holder().claim(get("serial", ""));
+  if(!chosen) {
+    throw std::runtime_error(chosen.error());
   }
-  auto const devices = search();
-  if(!devices) {
-    throw std::runtime_error("RSA: " + devices.error());
-  }
-  std::string const serial = get("serial", "");
-  auto const chosen = std::ranges::find_if(*devices, [&](FoundDevice const &d) { return serial.empty() || d.serial == serial; });
-  if(chosen == devices->end()) {
-    throw std::runtime_error(serial.empty() ? "RSA: no device found" : "RSA: no device with serial " + serial);
-  }
-  check(api_->DEVICE_Connect(chosen->id), "DEVICE_Connect");
+  found_ = *chosen;
   serial_ = chosen->serial;
   type_ = chosen->type;
   max_frequency_hz_ = max_frequency_hz(type_);
-  try {
-    check(api_->CONFIG_Preset(), "CONFIG_Preset"); // never ALIGN_RunAlignment: it shifted the levels by -5.6 dB until the USB cable was replugged
-    check(api_->REFTIME_GetTimestampRate(&tick_rate_), "REFTIME_GetTimestampRate");
-    bool gnss = false;
-    gnss_installed_ = api_->GNSS_GetHwInstalled(&gnss) == noError && gnss;
-    bool tg = false;
-    tg_installed_ = api_->TRKGEN_GetHwInstalled(&tg) == noError && tg;
-    if(tg_installed_) {
-      api_->TRKGEN_SetEnable(false); // never transmit unless asked
-    }
-  } catch(...) {
-    api_->DEVICE_Disconnect();
-    throw;
-  }
-  open_device = *chosen;
-  SoapySDR_logf(SOAPY_SDR_INFO, "RSA: %s %s, API %s", type_.c_str(), serial_.c_str(), api_version_.c_str());
+  SoapySDR_logf(SOAPY_SDR_DEBUG, "RSA: %s %s, API %s", type_.c_str(), serial_.c_str(), api_version_.c_str());
 }
 
+// Stream and generator stop in any case: nothing streams or transmits on a connection that is held idle. The analyzer is left as a new device
+// expects it (internal reference, GNSS receiver off).
 RsaDevice::~RsaDevice() {
   {
     std::lock_guard lock(mutex_);
-    stop();
-    if(tg_installed_) {
-      api_->TRKGEN_SetEnable(false);
+    if(connected_) {
+      stop();
+      if(tg_installed_) {
+        api_->TRKGEN_SetEnable(false);
+      }
+      if(applied_gnss_) {
+        api_->CONFIG_SetEnableGnssTimeRefAlign(false);
+        api_->GNSS_SetAntennaPower(false);
+        api_->GNSS_SetEnable(false);
+      }
+      if(applied_clock_ != "internal") {
+        api_->CONFIG_SetFrequencyReferenceSource(FRS_INTERNAL);
+      }
     }
-    api_->DEVICE_Disconnect();
   }
-  std::lock_guard lock(open_mutex);
-  open_device.reset();
+  holder().release();
+}
+
+// The first call that needs the hardware (mutex_ held)
+void RsaDevice::connect() const {
+  if(connected_) {
+    return;
+  }
+  auto const link = holder().connect(*api_, found_);
+  tick_rate_ = link.tick_rate;
+  gnss_installed_ = link.gnss;
+  tg_installed_ = link.tg;
+  connected_ = true;
+  SoapySDR_logf(SOAPY_SDR_INFO, "RSA: %s %s, API %s", type_.c_str(), serial_.c_str(), api_version_.c_str());
+}
+
+bool RsaDevice::tg_available() const {
+  try {
+    connect();
+  } catch(std::exception const &error) {
+    SoapySDR_logf(SOAPY_SDR_WARNING, "%s", error.what());
+    return false;
+  }
+  return tg_installed_;
+}
+
+size_t RsaDevice::getNumChannels(int direction) const {
+  if(direction == SOAPY_SDR_RX) {
+    return 1;
+  }
+  std::lock_guard lock(mutex_);
+  return tg_available() ? 1 : 0;
 }
 
 void RsaDevice::check(ReturnStatus status, char const *what) const {
-  if(status != noError) {
-    throw std::runtime_error(std::format("RSA {} failed: {} ({})", what, api_->DEVICE_GetErrorString(status), static_cast<int>(status)));
-  }
+  check_status(*api_, status, what);
 }
 
 bool RsaDevice::preamp_on() const { return preamp_ && reference_dbm_ <= kPreampMaxReference_dbm; }
 
 // Settings only change with the device stopped: stop stream, DEVICE_Stop, change, DEVICE_Run, IQSTREAM_Start
 void RsaDevice::stop() {
+  if(!connected_) {
+    return;
+  }
   if(streaming_) {
     api_->IQSTREAM_Stop();
   }
@@ -172,6 +357,7 @@ void RsaDevice::stop() {
 }
 
 void RsaDevice::start() {
+  connect();
   try {
     check(api_->CONFIG_SetCenterFreq(center_hz_), "CONFIG_SetCenterFreq");
     check(api_->CONFIG_SetAutoAttenuationEnable(attenuation_auto_), "CONFIG_SetAutoAttenuationEnable");
@@ -241,6 +427,9 @@ void RsaDevice::apply_tg() {
 // Optional hardware: a failure is logged, the stream still starts (the antenna bias stays off unless asked for)
 void RsaDevice::apply_gnss() {
   if(!gnss_installed_) {
+    if((gnss_antenna_power_ || gnss_time_) && !std::exchange(gnss_missing_logged_, true)) {
+      SoapySDR_log(SOAPY_SDR_WARNING, "RSA: GNSS settings ignored: no GNSS hardware in this analyzer");
+    }
     return;
   }
   auto const warn = [&](ReturnStatus status, char const *what) {
@@ -293,9 +482,6 @@ std::string RsaDevice::getNativeStreamFormat(int direction, size_t, double &full
 }
 
 SoapySDR::Stream *RsaDevice::setupStream(int direction, std::string const &format, std::vector<size_t> const &channels, SoapySDR::Kwargs const &) {
-  if(direction == SOAPY_SDR_TX && !tg_installed_) {
-    throw std::invalid_argument("RSA: no tracking generator in this analyzer, RX only");
-  }
   if(direction != SOAPY_SDR_RX && direction != SOAPY_SDR_TX) {
     throw std::invalid_argument("RSA: direction must be RX or TX");
   }
@@ -307,6 +493,9 @@ SoapySDR::Stream *RsaDevice::setupStream(int direction, std::string const &forma
   }
   std::lock_guard lock(mutex_);
   if(direction == SOAPY_SDR_TX) {
+    if(!tg_available()) {
+      throw std::invalid_argument("RSA: no tracking generator in this analyzer, RX only");
+    }
     if(tx_open_) {
       throw std::runtime_error("RSA: the TX stream is already open");
     }
@@ -470,7 +659,11 @@ int RsaDevice::writeStream(SoapySDR::Stream *stream, void const *const *, size_t
 // Antenna, gain, frequency, rate
 
 std::vector<std::string> RsaDevice::listAntennas(int direction, size_t) const {
-  return direction == SOAPY_SDR_RX ? std::vector<std::string>{"RF"} : tg_installed_ ? std::vector<std::string>{"TG"} : std::vector<std::string>{};
+  if(direction == SOAPY_SDR_RX) {
+    return {"RF"};
+  }
+  std::lock_guard lock(mutex_);
+  return tg_available() ? std::vector<std::string>{"TG"} : std::vector<std::string>{};
 }
 
 void RsaDevice::setAntenna(int direction, size_t, std::string const &name) {
@@ -484,7 +677,8 @@ void RsaDevice::setAntenna(int direction, size_t, std::string const &name) {
 // tracking generator level in dBm.
 std::vector<std::string> RsaDevice::listGains(int direction, size_t) const {
   if(direction != SOAPY_SDR_RX) {
-    return tg_installed_ ? std::vector<std::string>{std::string(kTg)} : std::vector<std::string>{};
+    std::lock_guard lock(mutex_);
+    return tg_available() ? std::vector<std::string>{std::string(kTg)} : std::vector<std::string>{};
   }
   return {std::string(kGain), std::string(kAttenuator)};
 }
@@ -497,7 +691,7 @@ void RsaDevice::setGain(int direction, size_t, std::string const &name, double v
   std::lock_guard lock(mutex_);
   bool changed = false;
   if(direction != SOAPY_SDR_RX) {
-    if(!tg_installed_ || name != kTg) {
+    if(!tg_available() || name != kTg) {
       SoapySDR_logf(SOAPY_SDR_WARNING, "RSA: no TX gain element %s, ignored", name.c_str());
       return;
     }
@@ -705,34 +899,31 @@ SoapySDR::ArgInfoList RsaDevice::getSettingInfo() const {
   att.description = "the analyser picks the RF attenuator for the reference level; false: the ATT gain element sets it";
   att.type = SoapySDR::ArgInfo::BOOL;
   SoapySDR::ArgInfoList list{preamp, att}; // ref_clock is an alias of the clock source and not listed
-  if(tg_installed_) {
-    SoapySDR::ArgInfo tg;
-    tg.key = "tg_enable";
-    tg.value = "false";
-    tg.name = "Tracking generator output";
-    tg.description = "CW output at the centre frequency, level: TX gain TG (-43 to -3 dBm); also switched by an active TX stream";
-    tg.type = SoapySDR::ArgInfo::BOOL;
-    list.push_back(tg);
+  // Optional hardware is only known after the connection: listed in any case, ignored (logged) on a unit without it
+  SoapySDR::ArgInfo tg;
+  tg.key = "tg_enable";
+  tg.value = "false";
+  tg.name = "Tracking generator output";
+  tg.description = "CW output at the centre frequency, level: TX gain TG (-43 to -3 dBm); also switched by an active TX stream (needs the tracking generator option)";
+  tg.type = SoapySDR::ArgInfo::BOOL;
+  list.push_back(tg);
+  SoapySDR::ArgInfo power;
+  power.key = "gnss_antenna_power";
+  power.value = "false";
+  power.name = "GNSS antenna power";
+  power.description = "DC bias on the GNSS antenna input (active antenna) (needs the GNSS option)";
+  power.type = SoapySDR::ArgInfo::BOOL;
+  SoapySDR::ArgInfo system;
+  system.key = "gnss_system";
+  system.value = "gps+glonass";
+  system.name = "GNSS system";
+  system.description = "satellite systems of the receiver (needs the GNSS option)";
+  system.type = SoapySDR::ArgInfo::STRING;
+  for(auto const &entry : kGnssSystems) {
+    system.options.emplace_back(entry.first);
   }
-  if(gnss_installed_) {
-    SoapySDR::ArgInfo power;
-    power.key = "gnss_antenna_power";
-    power.value = "false";
-    power.name = "GNSS antenna power";
-    power.description = "DC bias on the GNSS antenna input (active antenna)";
-    power.type = SoapySDR::ArgInfo::BOOL;
-    SoapySDR::ArgInfo system;
-    system.key = "gnss_system";
-    system.value = "gps+glonass";
-    system.name = "GNSS system";
-    system.description = "satellite systems of the receiver";
-    system.type = SoapySDR::ArgInfo::STRING;
-    for(auto const &entry : kGnssSystems) {
-      system.options.emplace_back(entry.first);
-    }
-    list.push_back(power);
-    list.push_back(system);
-  }
+  list.push_back(power);
+  list.push_back(system);
   return list;
 }
 
@@ -748,13 +939,17 @@ void RsaDevice::writeSetting(std::string const &key, std::string const &value) {
   } else if(key == "att_auto" && flag) {
     attenuation_auto_ = *flag;
     att_ignored_logged_ = false;
-  } else if(key == "tg_enable" && tg_installed_ && flag) {
+  } else if(key == "tg_enable" && flag) {
+    if(!tg_available()) {
+      SoapySDR_log(SOAPY_SDR_WARNING, "RSA: setting tg_enable ignored: no tracking generator in this analyzer");
+      return;
+    }
     tg_enable_ = *flag;
     apply_tg(); // no restart of the receiver
     return;
-  } else if(key == "gnss_antenna_power" && gnss_installed_ && (value == "true" || value == "false")) {
+  } else if(key == "gnss_antenna_power" && (value == "true" || value == "false")) {
     gnss_antenna_power_ = value == "true";
-  } else if(key == "gnss_system" && gnss_installed_ && std::ranges::contains(kGnssSystems, value, &std::pair<std::string_view, GNSS_SATSYS>::first)) {
+  } else if(key == "gnss_system" && std::ranges::contains(kGnssSystems, value, &std::pair<std::string_view, GNSS_SATSYS>::first)) {
     gnss_system_ = value;
   } else {
     SoapySDR_logf(SOAPY_SDR_WARNING, "RSA: setting %s=%s not supported, ignored", key.c_str(), value.c_str());
@@ -774,13 +969,13 @@ std::string RsaDevice::readSetting(std::string const &key) const {
   if(key == "att_auto") {
     return attenuation_auto_ ? "true" : "false";
   }
-  if(key == "tg_enable" && tg_installed_) {
+  if(key == "tg_enable") {
     return tg_enable_ ? "true" : "false";
   }
-  if(key == "gnss_antenna_power" && gnss_installed_) {
+  if(key == "gnss_antenna_power") {
     return gnss_antenna_power_ ? "true" : "false";
   }
-  if(key == "gnss_system" && gnss_installed_) {
+  if(key == "gnss_system") {
     return gnss_system_;
   }
   SoapySDR_logf(SOAPY_SDR_WARNING, "RSA: no setting %s", key.c_str());
@@ -789,21 +984,30 @@ std::string RsaDevice::readSetting(std::string const &key) const {
 
 // Clock source
 
-std::vector<std::string> RsaDevice::listClockSources() const {
+// gnss is listed once the connection told the unit has the hardware
+std::vector<std::string> RsaDevice::clock_sources() const {
   std::vector<std::string> sources{"internal", "external"}; // external: the 10 MHz input
-  if(gnss_installed_) {
+  if(connected_ && gnss_installed_) {
     sources.emplace_back("gnss");
   }
   return sources;
 }
 
+std::vector<std::string> RsaDevice::listClockSources() const {
+  std::lock_guard lock(mutex_);
+  return clock_sources();
+}
+
 void RsaDevice::setClockSource(std::string const &source) {
-  auto const sources = listClockSources();
+  std::lock_guard lock(mutex_);
+  if(source == "gnss") { // the only name that needs the hardware to be told valid
+    tg_available(); // connects (a failure is logged and the name is then not offered)
+  }
+  auto const sources = clock_sources();
   if(std::ranges::find(sources, source) == sources.end()) {
     SoapySDR_logf(SOAPY_SDR_WARNING, "RSA: no clock source %s, ignored", source.c_str());
     return;
   }
-  std::lock_guard lock(mutex_);
   if(source != clock_) {
     clock_ = source;
     apply_if_streaming();
@@ -816,17 +1020,25 @@ std::string RsaDevice::getClockSource() const {
 }
 
 // Time source: the default is the free-running counter; gnss aligns the reference time to the GNSS 1PPS (GNSS hardware only)
+std::vector<std::string> RsaDevice::time_sources() const {
+  return connected_ && gnss_installed_ ? std::vector<std::string>{"internal", "gnss"} : std::vector<std::string>{};
+}
+
 std::vector<std::string> RsaDevice::listTimeSources() const {
-  return gnss_installed_ ? std::vector<std::string>{"internal", "gnss"} : std::vector<std::string>{};
+  std::lock_guard lock(mutex_);
+  return time_sources();
 }
 
 void RsaDevice::setTimeSource(std::string const &source) {
-  auto const sources = listTimeSources();
+  std::lock_guard lock(mutex_);
+  if(source == "gnss") {
+    tg_available(); // connects
+  }
+  auto const sources = time_sources();
   if(std::ranges::find(sources, source) == sources.end()) {
     SoapySDR_logf(SOAPY_SDR_WARNING, "RSA: no time source %s, ignored", source.c_str());
     return;
   }
-  std::lock_guard lock(mutex_);
   if((source == "gnss") != gnss_time_) {
     gnss_time_ = source == "gnss";
     apply_if_streaming();
@@ -844,6 +1056,12 @@ bool RsaDevice::hasHardwareTime(std::string const &) const { return true; }
 
 long long RsaDevice::getHardwareTime(std::string const &) const {
   std::lock_guard lock(mutex_);
+  try {
+    connect();
+  } catch(std::exception const &error) {
+    SoapySDR_logf(SOAPY_SDR_WARNING, "%s", error.what());
+    return 0;
+  }
   time_t seconds = 0;
   uint64_t nanoseconds = 0;
   uint64_t timestamp = 0;
@@ -880,9 +1098,7 @@ constexpr SensorDef kSensors[] = {
 std::vector<std::string> RsaDevice::listSensors() const {
   std::vector<std::string> keys{};
   for(auto const &sensor : kSensors) {
-    if(sensor.key != "gnss_locked" || gnss_installed_) {
-      keys.emplace_back(sensor.key);
-    }
+    keys.emplace_back(sensor.key); // gnss_locked too: the option is only known after the connection
   }
   return keys;
 }
@@ -903,6 +1119,13 @@ SoapySDR::ArgInfo RsaDevice::getSensorInfo(std::string const &key) const {
 
 std::string RsaDevice::readSensor(std::string const &key) const {
   std::lock_guard lock(mutex_);
+  if(key != "adc_overrange" && key != "reference_level_dbm") {
+    try {
+      connect();
+    } catch(std::exception const &error) {
+      return std::string("error: ") + error.what();
+    }
+  }
   auto const failed = [&](char const *what, ReturnStatus status) {
     return std::format("error: {} {} ({})", what, api_->DEVICE_GetErrorString(status), static_cast<int>(status));
   };
@@ -950,8 +1173,8 @@ std::string RsaDevice::readSensor(std::string const &key) const {
     }
     return power.batteryPresent ? std::format("{:.0f}", power.batteryChargeLevel) : "";
   }
-  if(key == "gnss_locked" && gnss_installed_) {
-    return flag("GNSS_GetStatusRxLock", api_->GNSS_GetStatusRxLock);
+  if(key == "gnss_locked") {
+    return gnss_installed_ ? flag("GNSS_GetStatusRxLock", api_->GNSS_GetStatusRxLock) : "error: no GNSS hardware";
   }
   return "error: no sensor " + key;
 }

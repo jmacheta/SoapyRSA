@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
+#include <thread>
 
 #include "fake_rsa.hpp"
 #include "rsa_device.hpp"
@@ -27,14 +28,21 @@ static int failures = 0;
 
 constexpr long kTimeout_us = 20000;
 
+// a test starts with nothing held and no idle time (the device disconnects when it is destroyed), unless it sets one
+static void fresh() {
+  drop_connection();
+  set_keep_alive(std::chrono::milliseconds::zero());
+  fake::reset();
+}
+
 // through the base class: it carries the default arguments of the Soapy calls
 static std::unique_ptr<SoapySDR::Device> open_device(SoapySDR::Kwargs args = {}) {
-  fake::reset();
+  fresh();
   return std::make_unique<RsaDevice>(args);
 }
 
 static void test_find() {
-  fake::reset();
+  fresh();
   auto const found = find_devices({});
   CHECK(found.size() == 1);
   CHECK(found[0].at("driver") == "rsa" && found[0].at("serial") == "B012345" && found[0].at("type") == "RSA507A");
@@ -43,11 +51,11 @@ static void test_find() {
 }
 
 static void test_refuses_api_2() {
-  fake::reset();
+  fresh();
   fake::state().api_version = "2.0.0096";
   auto const loaded = load_api();
   CHECK(!loaded && loaded.error().find("2.0.0096") != std::string::npos);
-  fake::reset();
+  fresh();
   CHECK(load_api().has_value());
 }
 
@@ -164,9 +172,11 @@ static void test_restart_on_setting_change() {
 }
 
 static void test_one_device_and_disconnect() {
-  fake::reset();
+  fresh();
   {
     RsaDevice dev({});
+    CHECK(!fake::state().connected); // lazy: nothing yet
+    dev.getHardwareTime();
     CHECK(fake::state().connected);
     bool threw = false;
     try {
@@ -208,7 +218,7 @@ static void test_agc_and_bandwidth() {
   read_all(4096);
   CHECK(fake::state().reference_dbm == -10); // -30 -> -20 (peak +10 dBFS) -> -10 (peak 0 dBFS > -1) -> stays (-10 dBFS)
   CHECK(dev->getGain(SOAPY_SDR_RX, 0) == 40);
-  fake::reset();
+  fresh();
   fake::state().signal.assign(7700000, std::complex<float>(0.001F, 0.0F)); // -60 dBm
   dev->setGain(SOAPY_SDR_RX, 0, 60);
   read_all(7700000);
@@ -262,7 +272,7 @@ static void test_gain_elements() {
 static void test_preamp_setting() {
   auto dev = open_device();
   auto const info = dev->getSettingInfo();
-  CHECK(info.size() == 2 && info[1].key == "att_auto" && info[0].key == "preamp" && info[0].type == SoapySDR::ArgInfo::BOOL && info[0].value == "true" && info[0].name == "RF preamp");
+  CHECK(info.size() == 5 && info[1].key == "att_auto" && info[0].key == "preamp" && info[0].type == SoapySDR::ArgInfo::BOOL && info[0].value == "true" && info[0].name == "RF preamp");
   CHECK(dev->readSetting("preamp") == "true");
   auto *stream = dev->setupStream(SOAPY_SDR_RX, SOAPY_SDR_CS16);
   fake::state().signal.assign(4096, std::complex<float>(0, 0));
@@ -287,7 +297,7 @@ static void test_preamp_setting() {
   CHECK(dev->readSetting("preamp") == "true");
   dev->closeStream(stream);
   dev.reset();
-  fake::reset();
+  fresh();
   RsaDevice off({{"preamp", "off"}});
   CHECK(off.readSetting("preamp") == "false");
 }
@@ -311,7 +321,7 @@ static void test_agc_ignores_setgain() {
 // Tracking generator as TX channel 0
 static void test_tracking_generator() {
   auto none = open_device(); // no hardware in the fake by default
-  CHECK(none->getNumChannels(SOAPY_SDR_TX) == 0 && none->listGains(SOAPY_SDR_TX, 0).empty() && none->getSettingInfo().size() == 2);
+  CHECK(none->getNumChannels(SOAPY_SDR_TX) == 0 && none->listGains(SOAPY_SDR_TX, 0).empty() && none->getSettingInfo().size() == 5);
   none->writeSetting("tg_enable", "true"); // ignored
   CHECK(!fake::state().tg_enabled);
   bool threw = false;
@@ -323,18 +333,18 @@ static void test_tracking_generator() {
   CHECK(threw);
   none.reset();
 
-  fake::reset();
+  fresh();
   fake::state().tg_installed = true;
   fake::state().tg_enabled = true; // left on by someone: off at open
   std::unique_ptr<SoapySDR::Device> dev = std::make_unique<RsaDevice>(SoapySDR::Kwargs{});
-  CHECK(!fake::state().tg_enabled);
-  CHECK(dev->getNumChannels(SOAPY_SDR_TX) == 1 && dev->listAntennas(SOAPY_SDR_TX, 0) == std::vector<std::string>{"TG"} && dev->getAntenna(SOAPY_SDR_TX, 0) == "TG");
+  CHECK(dev->getNumChannels(SOAPY_SDR_TX) == 1 && !fake::state().tg_enabled && // connects
+         dev->listAntennas(SOAPY_SDR_TX, 0) == std::vector<std::string>{"TG"} && dev->getAntenna(SOAPY_SDR_TX, 0) == "TG");
   CHECK(dev->listGains(SOAPY_SDR_TX, 0) == std::vector<std::string>{"TG"});
   auto const range = dev->getGainRange(SOAPY_SDR_TX, 0, "TG");
   CHECK(range.minimum() == -43 && range.maximum() == -3);
   CHECK(!dev->hasGainMode(SOAPY_SDR_TX, 0));
   auto const info = dev->getSettingInfo();
-  CHECK(info.size() == 3 && info[2].key == "tg_enable" && info[2].type == SoapySDR::ArgInfo::BOOL && info[2].name == "Tracking generator output");
+  CHECK(info.size() == 5 && info[2].key == "tg_enable" && info[2].type == SoapySDR::ArgInfo::BOOL && info[2].name == "Tracking generator output");
   CHECK(dev->readSetting("tg_enable") == "false");
 
   // frequency: shared with RX
@@ -420,11 +430,12 @@ static void test_clock_source_and_time() {
   dev->writeSetting("nope", "1");
   dev->closeStream(stream);
   dev.reset();
-  fake::reset();
+  fresh();
   fake::state().gnss_installed = true;
   RsaDevice with_gnss({});
-  CHECK((with_gnss.listClockSources() == std::vector<std::string>{"internal", "external", "gnss"}));
+  CHECK((with_gnss.listClockSources() == std::vector<std::string>{"internal", "external"})); // not known before the connection
   with_gnss.setClockSource("gnss");
+  CHECK((with_gnss.listClockSources() == std::vector<std::string>{"internal", "external", "gnss"}));
   auto *s2 = with_gnss.setupStream(SOAPY_SDR_RX, SOAPY_SDR_CS16, {}, {});
   with_gnss.activateStream(s2, 0, 0, 0);
   CHECK(fake::state().ext_ref == 2);
@@ -433,14 +444,18 @@ static void test_clock_source_and_time() {
 
 static void test_gnss_optional() {
   auto dev = open_device();
-  CHECK(dev->listTimeSources().empty() && dev->getSettingInfo().size() == 2);
+  CHECK(dev->listTimeSources().empty() && dev->getSettingInfo().size() == 5);
   dev->writeSetting("gnss_antenna_power", "true"); // no hardware: ignored
   CHECK(!fake::state().gnss_antenna_power);
   dev.reset();
-  fake::reset();
+  fresh();
   fake::state().gnss_installed = true;
   RsaDevice gnss({});
-  CHECK(gnss.getSettingInfo().size() == 4 && gnss.readSetting("gnss_antenna_power") == "false" && gnss.readSetting("gnss_system") == "gps+glonass");
+  gnss.setTimeSource("internal"); // no connect
+  CHECK(gnss.listTimeSources().empty());
+  gnss.setTimeSource("gnss"); // connects
+  gnss.setTimeSource("internal");
+  CHECK(gnss.getSettingInfo().size() == 5 && gnss.readSetting("gnss_antenna_power") == "false" && gnss.readSetting("gnss_system") == "gps+glonass");
   CHECK((gnss.listTimeSources() == std::vector<std::string>{"internal", "gnss"}) && gnss.getTimeSource() == "internal");
   auto *stream = gnss.setupStream(SOAPY_SDR_RX, SOAPY_SDR_CS16, {}, {});
   fake::state().signal.assign(4096, std::complex<float>(0, 0));
@@ -472,7 +487,8 @@ static void test_hardware_time() {
 static void test_sensors() {
   auto dev = open_device();
   auto const keys = dev->listSensors();
-  CHECK(std::ranges::find(keys, "over_temperature") != keys.end() && std::ranges::find(keys, "gnss_locked") == keys.end());
+  CHECK(std::ranges::find(keys, "over_temperature") != keys.end() && std::ranges::find(keys, "gnss_locked") != keys.end());
+  CHECK(dev->readSensor("gnss_locked").starts_with("error: ")); // no GNSS hardware
   for(auto const &key : keys) {
     CHECK(dev->getSensorInfo(key).key == key && !dev->getSensorInfo(key).name.empty());
   }
@@ -513,12 +529,104 @@ static void test_sensors() {
   CHECK(dev->readSensor("bogus").starts_with("error: "));
   // GNSS sensor only with the hardware
   dev.reset();
-  fake::reset();
+  fresh();
   fake::state().gnss_installed = true;
   fake::state().gnss_lock = true;
   RsaDevice with_gnss({});
   auto const gnss_keys = with_gnss.listSensors();
   CHECK(std::ranges::find(gnss_keys, "gnss_locked") != gnss_keys.end() && with_gnss.readSensor("gnss_locked") == "true");
+}
+
+static size_t count(std::string const &text, std::string const &what) {
+  size_t n = 0;
+  for(auto at = text.find(what); at != std::string::npos; at = text.find(what, at + 1)) {
+    ++n;
+  }
+  return n;
+}
+
+// Nothing connects until a call needs the hardware; the optional settings are listed all the same
+static void test_lazy_connect() {
+  auto dev = open_device();
+  auto &calls = fake::state().calls;
+  dev->listAntennas(SOAPY_SDR_RX, 0);
+  dev->listGains(SOAPY_SDR_RX, 0);
+  dev->getGainRange(SOAPY_SDR_RX, 0, "REF");
+  dev->listSampleRates(SOAPY_SDR_RX, 0);
+  dev->listBandwidths(SOAPY_SDR_RX, 0);
+  dev->hasGainMode(SOAPY_SDR_RX, 0);
+  dev->getGain(SOAPY_SDR_RX, 0, "ATT");
+  dev->setFrequency(SOAPY_SDR_RX, 0, 100e6);
+  dev->listClockSources();
+  dev->writeSetting("gnss_system", "gps");
+  auto const info = dev->getSettingInfo();
+  std::vector<std::string> keys{};
+  for(auto const &entry : info) {
+    keys.push_back(entry.key);
+  }
+  CHECK((keys == std::vector<std::string>{"preamp", "att_auto", "tg_enable", "gnss_antenna_power", "gnss_system"}));
+  CHECK((dev->listClockSources() == std::vector<std::string>{"internal", "external"}));
+  CHECK(count(calls, "Connect") == 0 && !fake::state().connected);
+  // no option in the fake: connects, ignores
+  dev->writeSetting("tg_enable", "true");
+  CHECK(fake::state().connected && !fake::state().tg_enabled && dev->readSetting("tg_enable") == "false");
+  CHECK(dev->getNumChannels(SOAPY_SDR_TX) == 0 && count(calls, "Connect") == 1);
+}
+
+// The connection outlives the device for the idle time; the next device of the same serial reuses it
+static void test_keep_alive() {
+  fresh();
+  set_keep_alive(std::chrono::milliseconds(300));
+  auto &calls = fake::state().calls;
+  fake::state().signal.assign(4096, std::complex<float>(0, 0));
+  {
+    RsaDevice dev({});
+    auto *stream = dev.setupStream(SOAPY_SDR_RX, SOAPY_SDR_CS16, {}, {});
+    dev.activateStream(stream, 0, 0, 0);
+    CHECK(fake::state().running);
+    // gone with the stream still running: it stops at once
+  }
+  CHECK(!fake::state().running && fake::state().connected && count(calls, "Disconnect") == 0);
+  {
+    RsaDevice dev({});
+    CHECK(find_devices({}).size() == 1);
+    dev.getHardwareTime();
+    auto *stream = dev.setupStream(SOAPY_SDR_RX, SOAPY_SDR_CS16, {}, {});
+    dev.activateStream(stream, 0, 0, 0);
+    CHECK(fake::state().running);
+    dev.closeStream(stream);
+  }
+  CHECK(count(calls, "Connect") == 1 && count(calls, "Disconnect") == 0);
+  std::this_thread::sleep_for(std::chrono::milliseconds(700)); // idle time over
+  CHECK(!fake::state().connected && count(calls, "Disconnect") == 1);
+  {
+    RsaDevice dev({});
+    dev.getHardwareTime();
+  }
+  CHECK(count(calls, "Connect") == 2 && fake::state().connected);
+  // the idle time restarts with every release: still held 200 ms after the second release
+  std::this_thread::sleep_for(std::chrono::milliseconds(200));
+  CHECK(fake::state().connected);
+  // another serial (the fake knows one only): disconnects the held one first
+  bool threw = false;
+  try {
+    RsaDevice other({{"serial", "B000000"}});
+  } catch(std::runtime_error const &) {
+    threw = true;
+  }
+  CHECK(threw && !fake::state().connected);
+  // a tracking generator on a held connection is off
+  fresh();
+  set_keep_alive(std::chrono::seconds(10));
+  fake::state().tg_installed = true;
+  {
+    RsaDevice dev({});
+    dev.writeSetting("tg_enable", "true");
+    CHECK(fake::state().tg_enabled);
+  }
+  CHECK(!fake::state().tg_enabled && fake::state().connected);
+  drop_connection();
+  CHECK(!fake::state().connected);
 }
 
 int main() {
@@ -539,6 +647,8 @@ int main() {
   test_gnss_optional();
   test_hardware_time();
   test_sensors();
+  test_lazy_connect();
+  test_keep_alive();
   std::printf(failures == 0 ? "all tests passed\n" : "%d checks failed\n", failures);
   return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }
