@@ -349,8 +349,15 @@ void RsaDevice::setFrequency(int, size_t, std::string const &name, double freque
   if(name != "RF") {
     throw std::invalid_argument("RSA: no frequency component " + name);
   }
+  // Hosts do not catch: SDR++ 1.2 soapy_source calls this with its uninitialised frequency before the first tune. A value that is no
+  // frequency at all is ignored, one outside the range is clamped, as other Soapy drivers do.
+  if(!std::isnormal(frequency)) {
+    SoapySDR::logf(SOAPY_SDR_WARNING, "RSA: frequency %g Hz ignored", frequency);
+    return;
+  }
   if(frequency < 9e3 || frequency > max_frequency_hz_) {
-    throw std::out_of_range(std::format("RSA: {} Hz is outside 9 kHz to {} Hz", frequency, max_frequency_hz_));
+    SoapySDR::logf(SOAPY_SDR_WARNING, "RSA: %g Hz is outside 9 kHz to %g Hz, clamped", frequency, max_frequency_hz_);
+    frequency = std::clamp(frequency, 9e3, max_frequency_hz_);
   }
   std::lock_guard lock(mutex_);
   if(frequency != center_hz_) {

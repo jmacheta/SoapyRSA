@@ -64,13 +64,10 @@ static void test_rates_gain_frequency() {
   CHECK(dev->getGain(SOAPY_SDR_RX, 0) == 20);
   auto const range = dev->getFrequencyRange(SOAPY_SDR_RX, 0);
   CHECK(range.size() == 1 && range[0].maximum() == 7.5e9 && range[0].minimum() == 9e3);
-  bool threw = false;
-  try {
-    dev->setFrequency(SOAPY_SDR_RX, 0, 8e9);
-  } catch(std::exception const &) {
-    threw = true;
-  }
-  CHECK(threw);
+  dev->setFrequency(SOAPY_SDR_RX, 0, 8e9); // clamped, no throw: hosts like SDR++ do not catch
+  CHECK(dev->getFrequency(SOAPY_SDR_RX, 0) == 7.5e9);
+  dev->setFrequency(SOAPY_SDR_RX, 0, 1.822388113e-314); // SDR++ 1.2 soapy_source, uninitialised: ignored
+  CHECK(dev->getFrequency(SOAPY_SDR_RX, 0) == 7.5e9);
   CHECK(dev->listAntennas(SOAPY_SDR_RX, 0) == std::vector<std::string>{"RF"});
   CHECK(dev->getNumChannels(SOAPY_SDR_TX) == 0);
 }
