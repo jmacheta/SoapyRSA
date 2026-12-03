@@ -6,6 +6,21 @@
 
 namespace soapy_rsa {
 
+#ifndef SOAPY_RSA_FAKE
+namespace {
+
+// Resolves one function; the first one missing is named in `missing`
+template <typename Function> bool resolve(LibraryHandle handle, char const *name, Function *&function, std::string &missing) {
+  function = reinterpret_cast<Function *>(find_symbol(handle, name));
+  if(function == nullptr) {
+    missing = name;
+  }
+  return function != nullptr;
+}
+
+} // namespace
+#endif
+
 std::string library_path(std::string_view from_args) {
   if(!from_args.empty()) {
     return std::string(from_args);
@@ -19,7 +34,7 @@ std::string library_path(std::string_view from_args) {
 std::expected<Api, std::string> load_api(std::string_view library_from_args) {
   Api result{};
 #ifdef SOAPY_RSA_FAKE
-  (void)library_from_args;
+  static_cast<void>(library_from_args);
 #define X(name) result.name = &RSA_API::name;
   SOAPY_RSA_FUNCTIONS(X)
 #undef X
@@ -29,11 +44,11 @@ std::expected<Api, std::string> load_api(std::string_view library_from_args) {
   if(!handle) {
     return std::unexpected(handle.error());
   }
-#define X(name)                                                                                                                                      \
-  if((result.name = reinterpret_cast<decltype(result.name)>(find_symbol(*handle, #name))) == nullptr) {                                              \
-    return std::unexpected(#name " not found in " + library);                                                                                        \
+  std::string missing{};
+#define X(name) resolve(*handle, #name, result.name, missing) &&
+  if(!(SOAPY_RSA_FUNCTIONS(X) true)) { // NOLINT(readability-simplify-boolean-expr): ends the && chain of the X-macro
+    return std::unexpected(missing + " not found in " + library);
   }
-  SOAPY_RSA_FUNCTIONS(X)
 #undef X
 #endif
   char version[200] = {};

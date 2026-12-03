@@ -28,7 +28,7 @@ jobs:
         run: git ls-files '*.cpp' '*.hpp' '*.h' '*.c' | xargs clang-format --dry-run --Werror
 
       - name: 🧹 cmake-format
-        run: git ls-files 'CMakeLists.txt' '*.cmake' | grep -v CPM.cmake | xargs cmake-format --check
+        run: git ls-files '*CMakeLists.txt' '*.cmake' | grep -v CPM.cmake | xargs cmake-format --check
 
       - name: 🔤 cspell
         run: npx --yes cspell@9.4.0 --no-progress "**/*.{md,cpp,hpp,h,cmake,txt,json,yml}"
@@ -40,7 +40,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        preset: [native-linux-tests, native-linux-asan]
+        preset: [native-linux-tests, native-linux-asan, native-linux-tsan]
     steps:
       - name: 📥 Checkout repository
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0

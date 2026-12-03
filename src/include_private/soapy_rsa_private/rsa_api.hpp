@@ -59,21 +59,29 @@ namespace soapy_rsa {
   X(TRKGEN_SetOutputLevel)
 
 struct Api {
-#define X(name) decltype(&RSA_API::name) name = nullptr;
+#define X(name) decltype(&RSA_API::name) name = nullptr; // NOLINT(bugprone-macro-parentheses): a declarator, not an expression
   SOAPY_RSA_FUNCTIONS(X)
 #undef X
 };
 
-/// The library to load: the device argument rsa_library, else the environment variable SOAPY_RSA_API_LIBRARY, else the path found at configure time.
+/// Chooses the vendor library to load.
+/// @param from_args the device argument rsa_library, empty when not given
+/// @return from_args, else the environment variable SOAPY_RSA_API_LIBRARY, else the path found at configure time
 std::string library_path(std::string_view from_args);
 
-/// Opens the library and checks the API version (rule per platform: library.hpp).
+/// Opens the library, resolves the functions and checks the API version (rule per platform: library.hpp).
+/// @param library_from_args the device argument rsa_library, empty when not given
+/// @return the functions, or why the library is not usable
 std::expected<Api, std::string> load_api(std::string_view library_from_args = {});
 
-/// Loaded once; a failure (library missing, symbol missing, API version refused) is kept and returned on every call. The first call of the
-/// process decides the library (library_from_args).
+/// The process-wide functions, loaded by the first call. A failure (library missing, symbol missing, API version refused) is kept and
+/// returned on every call.
+/// @param library_from_args the device argument rsa_library; only the first call of the process uses it
+/// @return the functions, or why the library is not usable
 std::expected<Api const *, std::string> api(std::string_view library_from_args = {});
 
+/// Searches for analyzers (DEVICE_Search). Not to be called while connected: Holder in rsa_device.cpp lists the held one from memory.
+/// @return the analyzers found, or why the search failed
 std::expected<std::vector<FoundDevice>, std::string> search();
 
 } // namespace soapy_rsa

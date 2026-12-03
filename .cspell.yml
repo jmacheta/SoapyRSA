@@ -50,7 +50,6 @@ words:
 - dokumenty
 - elems
 - embe
-- leveld
 - embenet
 - endfunction
 - exitcode
@@ -76,6 +75,7 @@ words:
 - iqstrmiqinfo
 - jthread
 - kwargs
+- leveld
 - libcyusb
 - librsa
 - libsoapysdr
@@ -107,6 +107,7 @@ words:
 - suppr
 - tektronix
 - trkgen
+- tsan
 - typeinfo
 - windres
 - xfer

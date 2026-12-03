@@ -50,6 +50,16 @@
             }
         },
         {
+            "name": "native-linux-tsan",
+            "displayName": "[Sanitize] Linux native (TSan)",
+            "description": "Unit tests instrumented with ThreadSanitizer (the reader and settings threads, the keep-alive thread)",
+            "inherits": "native-linux-tests",
+            "cacheVariables": {
+                "CMAKE_CXX_FLAGS": "-fsanitize=thread -g -O1",
+                "CMAKE_EXE_LINKER_FLAGS": "-fsanitize=thread"
+            }
+        },
+        {
             "name": "x86_64-w64-mingw32",
             "displayName": "Windows x86_64 (cross, MinGW-w64)",
             "description": "Cross-compile the module for Windows. Needs SoapySDR for MinGW in CMAKE_PREFIX_PATH and RSA_API_ROOT (header, DLL). Tests are not run (Windows binaries)",
@@ -83,6 +93,12 @@
             "name": "native-linux-asan-debug",
             "displayName": "all [Debug]",
             "configurePreset": "native-linux-asan",
+            "configuration": "Debug"
+        },
+        {
+            "name": "native-linux-tsan-debug",
+            "displayName": "all [Debug]",
+            "configurePreset": "native-linux-tsan",
             "configuration": "Debug"
         },
         {
@@ -123,6 +139,19 @@
             "name": "native-linux-asan",
             "displayName": "Run Tests [Debug, ASan+UBSan]",
             "configurePreset": "native-linux-asan",
+            "configuration": "Debug",
+            "output": {
+                "outputOnFailure": true
+            },
+            "execution": {
+                "noTestsAction": "error",
+                "stopOnFailure": true
+            }
+        },
+        {
+            "name": "native-linux-tsan",
+            "displayName": "Run Tests [Debug, TSan]",
+            "configurePreset": "native-linux-tsan",
             "configuration": "Debug",
             "output": {
                 "outputOnFailure": true
@@ -185,6 +214,24 @@
                 {
                     "type": "test",
                     "name": "native-linux-asan"
+                }
+            ]
+        },
+        {
+            "name": "native-linux-tsan",
+            "displayName": "TSan: configure, build, test",
+            "steps": [
+                {
+                    "type": "configure",
+                    "name": "native-linux-tsan"
+                },
+                {
+                    "type": "build",
+                    "name": "native-linux-tsan-debug"
+                },
+                {
+                    "type": "test",
+                    "name": "native-linux-tsan"
                 }
             ]
         }

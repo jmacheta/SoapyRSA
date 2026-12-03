@@ -3,6 +3,7 @@
 
 #include <complex>
 #include <cstdint>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -30,6 +31,7 @@ struct State {
   bool auto_attenuation = true;   // Preset: on
   double attenuator_db = 0;       // what auto attenuation chose, or the manual value
   bool sensor_calls_fail = false; // every status read returns an error
+  bool run_fails = false;         // DEVICE_Run returns an error (a USB fault)
   bool over_temperature = false;
   bool warmed_up = true;
   bool alignment_needed = false;
@@ -52,5 +54,9 @@ struct State {
 
 State &state();
 void reset();
+
+// The keep-alive thread of the module disconnects under this lock; a test that reads the state while that thread may run takes a copy
+std::mutex &mutex();
+State snapshot();
 
 } // namespace fake_rsa

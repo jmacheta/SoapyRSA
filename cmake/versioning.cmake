@@ -4,10 +4,10 @@
 # by hand.
 #
 # Signature:
-#   get_version_string(<VERSION_OUT> VERSION <base-version> [LABEL <label>])
+#   get_version_string(<version_out> VERSION <base-version> [LABEL <label>])
 #
 # Parameters:
-# - VERSION_OUT: variable set to the final version string, e.g.:
+# - version_out: variable set to the final version string, e.g.:
 #     "1.2.5"                        -- exact, clean release (HEAD is tag v1.2.5, no local changes)
 #     "1.2.5-alpha"                  -- same, with LABEL "alpha"
 #     "1.2.5+6-gf4083cf"             -- 6 commits past tag v1.2.5
@@ -19,7 +19,7 @@
 #                                        it's never reported as one
 # - VERSION (required): base version, e.g. "1.2.5". Matched against tag "v<base-version>".
 # - LABEL (optional): extra tag inserted as a semver prerelease component, e.g. "alpha", "rc1".
-function (get_version_string VERSION_OUT)
+function (get_version_string version_out)
   set(oneValueArgs VERSION LABEL)
   cmake_parse_arguments(arg "" "${oneValueArgs}" "" ${ARGN})
 
@@ -42,7 +42,7 @@ function (get_version_string VERSION_OUT)
 
   if (NOT GIT_FOUND OR NOT describe_result EQUAL 0)
     message(WARNING "Could not determine git version info for ${CMAKE_SOURCE_DIR}: treating as an unreleased, dirty build")
-    set(${VERSION_OUT} "${version_string}+dirty" PARENT_SCOPE)
+    set(${version_out} "${version_string}+dirty" PARENT_SCOPE)
     return()
   endif ()
 
@@ -51,5 +51,5 @@ function (get_version_string VERSION_OUT)
     string(APPEND version_string "+${describe_output}")
   endif ()
 
-  set(${VERSION_OUT} "${version_string}" PARENT_SCOPE)
+  set(${version_out} "${version_string}" PARENT_SCOPE)
 endfunction ()

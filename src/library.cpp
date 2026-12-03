@@ -51,7 +51,8 @@ std::expected<LibraryHandle, std::string> open_library(std::string const &path) 
   // still being processed" for each one at every disconnect. libusb reads LIBUSB_DEBUG when the library initialises it, so it is set before
   // anything is loaded. It is process-wide: every libusb user of the host (other SDR sources) loses its log output too. A value the user set
   // stays.
-  setenv("LIBUSB_DEBUG", "0", 0);
+  // Not thread safe against a getenv on another thread of the host. A known, accepted risk: it runs once, on the first api() call.
+  setenv("LIBUSB_DEBUG", "0", 0); // NOLINT(concurrency-mt-unsafe)
   // libRSA_API.so exports about 900 boost symbols that clash with host applications (libuhd, ...): RTLD_DEEPBIND keeps its own. It leaves the
   // cyusb symbols undefined, so libcyusb_shared.so (next to it) goes in first, global, and needs libusb.
   std::string const cyusb = path.substr(0, path.rfind('/') + 1) + "libcyusb_shared.so";

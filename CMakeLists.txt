@@ -17,6 +17,11 @@ include(CTest)
 include(cmake/requirements.cmake)
 include(cmake/static_analysis.cmake)
 
+# The module code, shared by the module and the unit tests (which build it against the fake RSA API instead of the vendor header)
+set(SOAPY_RSA_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/src/rsa_api.cpp ${CMAKE_CURRENT_SOURCE_DIR}/src/rsa_device.cpp
+                      ${CMAKE_CURRENT_SOURCE_DIR}/src/library.cpp
+)
+
 add_subdirectory(src)
 
 if (SOAPY_RSA_TESTS)

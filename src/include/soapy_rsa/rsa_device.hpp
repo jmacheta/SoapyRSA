@@ -50,18 +50,33 @@ inline constexpr double agc_release_seconds = 0.25;
 // After the last device is destroyed the connection is kept this long (disconnecting costs 4 s, connecting 4 s): a new device of the same
 // serial within the time reuses it. A different serial, or the process exit, disconnects at once.
 inline constexpr std::chrono::seconds keep_alive{30};
-// Test hooks: the idle time (0: disconnect when the device goes), and a disconnect now of the held connection
+// Largest numElems of one readStream or writeStream
+inline constexpr size_t stream_mtu = size_t{1} << 16;
+
+/// Test hook: sets how long the connection is kept after the last device is destroyed.
+/// @param idle the idle time; 0 disconnects when the device goes
 void set_keep_alive(std::chrono::milliseconds idle);
+
+/// Test hook: disconnects the held connection now.
 void drop_connection();
 
-// {"driver": "rsa", "serial": ..., "type": ..., "label": ...} for each analyzer found; empty (logged once) when the library is not usable.
+/// Lists the analyzers the vendor library finds (the held one from memory, without a search).
+/// @param args the find arguments: serial filters, rsa_library selects the vendor library on the first call of the process
+/// @return {"driver": "rsa", "serial": ..., "type": ..., "label": ...} for each analyzer; empty (logged once) when the library is not usable
 SoapySDR::KwargsList find_devices(SoapySDR::Kwargs const &args);
 
 class RsaDevice final : public SoapySDR::Device {
 public:
-  explicit RsaDevice(SoapySDR::Kwargs const &
-                         args); // serial=..., ref_clock=internal|external (alias of the clock source), preamp=true|false (auto|on|off still accepted)
+  /// Claims the analyzer; the connection is made by the first call that needs the hardware.
+  /// @param args serial=..., ref_clock=internal|external (alias of the clock source), preamp=true|false (auto|on|off still accepted),
+  ///             rsa_library=... (doc/user_guide.md)
+  /// @throws std::runtime_error when the library is not usable, no analyzer matches, or a device already exists in this process
+  explicit RsaDevice(SoapySDR::Kwargs const &args);
   ~RsaDevice() override;
+  RsaDevice(RsaDevice const &) = delete;
+  RsaDevice &operator=(RsaDevice const &) = delete;
+  RsaDevice(RsaDevice &&) = delete;
+  RsaDevice &operator=(RsaDevice &&) = delete;
 
   std::string getDriverKey() const override { return "rsa"; }
   std::string getHardwareKey() const override { return type_; }
@@ -141,6 +156,7 @@ public:
 private:
   // Everything answered from static knowledge needs no connection; the first call that touches the API connects (connect()).
   void connect() const;      // mutex_ held; throws
+  bool try_connect() const;  // mutex_ held; connects, false (logged) when that fails
   bool tg_available() const; // mutex_ held; connects, false (logged) when that fails or the unit has no tracking generator
   std::vector<std::string> clock_sources() const;
   std::vector<std::string> time_sources() const;
@@ -153,9 +169,12 @@ private:
   void set_tx_active(bool active); // mutex held
   bool tg_on() const { return tg_enable_ || tx_active_; }
   bool preamp_on() const;
-  double ticks_to_ns(uint64_t ticks) const;
-  double block_time_ns() const;
-  void check(int status, char const *what) const;
+  long long ticks_to_ns(uint64_t ticks) const;
+  long long block_time_ns() const;
+  void check(int status, char const *what) const;       // throws on an error status
+  void warn_failed(int status, char const *what) const; // logs an error status
+  SoapySDR::Stream *rx_handle() { return reinterpret_cast<SoapySDR::Stream *>(this); }
+  SoapySDR::Stream *tx_handle() { return reinterpret_cast<SoapySDR::Stream *>(&tx_token_); }
 
   Api const *api_ = nullptr;
   std::string serial_{};
@@ -163,12 +182,12 @@ private:
   std::string api_version_{};
   double max_frequency_hz_ = 0;
   FoundDevice found_{};
-  mutable uint64_t tick_rate_ = 112000000; // REFTIME_GetTimestampRate
+  mutable uint64_t tick_rate_hz_ = 112000000; // REFTIME_GetTimestampRate
   mutable bool connected_ = false;
 
   mutable std::mutex mutex_{};
   double center_hz_ = 100e6;
-  double rate_ = 14e6;
+  double rate_sps_ = 14e6;
   double reference_dbm_ = -30;
   bool preamp_ = true;             // true: on at reference level <= preamp_max_reference_dbm; false: always off
   std::string clock_ = "internal"; // internal | external | gnss
@@ -191,7 +210,7 @@ private:
   double tg_level_dbm_ = -20;
   bool tx_open_ = false;
   bool tx_active_ = false;
-  double tx_rate_ = 1e6; // pacing of writeStream only
+  double tx_rate_sps_ = 1e6; // pacing of writeStream only
   std::chrono::steady_clock::time_point tx_next_{};
   char tx_token_ = 0; // its address is the TX stream handle
 
@@ -211,6 +230,7 @@ private:
   bool agc_gain_ignored_logged_ = false; // setGain during the AGC is ignored; logged once per AGC session
   double agc_peak_dbfs_ = -200;          // highest block peak since the last AGC step
   double agc_seconds_ = 0;               // stream time since the last AGC step
+  bool fetch_block();                    // mutex held; the next IQ block, if one is ready
   void agc_update(bool overrange);       // after a new block, mutex held; may restart the stream
 };
 

@@ -14,6 +14,16 @@ State &state() {
 
 void reset() { state() = State{}; }
 
+std::mutex &mutex() {
+  static std::mutex instance{};
+  return instance;
+}
+
+State snapshot() {
+  std::scoped_lock lock(mutex());
+  return state();
+}
+
 } // namespace fake_rsa
 
 constexpr double counts_per_unit = 8192;
@@ -43,6 +53,9 @@ ReturnStatus DEVICE_Connect(int deviceID) {
 
 ReturnStatus DEVICE_Run() {
   state().calls += "Run ";
+  if(state().run_fails) {
+    return errorFailed;
+  }
   state().running = true;
   return noError;
 }
@@ -54,6 +67,7 @@ ReturnStatus DEVICE_Stop() {
 }
 
 ReturnStatus DEVICE_Disconnect() {
+  std::scoped_lock lock(fake_rsa::mutex());
   state().calls += "Disconnect ";
   state().connected = false;
   return noError;

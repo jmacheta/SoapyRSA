@@ -3,6 +3,7 @@
 #include <SoapySDR/Logger.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <complex>
@@ -576,40 +577,40 @@ TEST(RsaDevice, LazyConnect) {
   EXPECT_TRUE(dev->getNumChannels(SOAPY_SDR_TX) == 0 && count(calls, "Connect") == 1);
 }
 
-// The connection outlives the device for the idle time; the next device of the same serial reuses it
+// The connection outlives the device for the idle time (the state is read through snapshot(): the keep-alive thread disconnects); the next device of
+// the same serial reuses it
 TEST(RsaDevice, KeepAlive) {
   fresh();
   set_keep_alive(std::chrono::milliseconds(300));
-  auto &calls = fake::state().calls;
   fake::state().signal.assign(4096, std::complex<float>(0, 0));
   {
     RsaDevice dev({});
     auto *stream = dev.setupStream(SOAPY_SDR_RX, SOAPY_SDR_CS16, {}, {});
     dev.activateStream(stream, 0, 0, 0);
-    EXPECT_TRUE(fake::state().running);
+    EXPECT_TRUE(fake::snapshot().running);
     // gone with the stream still running: it stops at once
   }
-  EXPECT_TRUE(!fake::state().running && fake::state().connected && count(calls, "Disconnect") == 0);
+  EXPECT_TRUE(!fake::snapshot().running && fake::snapshot().connected && count(fake::snapshot().calls, "Disconnect") == 0);
   {
     RsaDevice dev({});
     EXPECT_TRUE(find_devices({}).size() == 1);
     dev.getHardwareTime();
     auto *stream = dev.setupStream(SOAPY_SDR_RX, SOAPY_SDR_CS16, {}, {});
     dev.activateStream(stream, 0, 0, 0);
-    EXPECT_TRUE(fake::state().running);
+    EXPECT_TRUE(fake::snapshot().running);
     dev.closeStream(stream);
   }
-  EXPECT_TRUE(count(calls, "Connect") == 1 && count(calls, "Disconnect") == 0);
+  EXPECT_TRUE(count(fake::snapshot().calls, "Connect") == 1 && count(fake::snapshot().calls, "Disconnect") == 0);
   std::this_thread::sleep_for(std::chrono::milliseconds(700)); // idle time over
-  EXPECT_TRUE(!fake::state().connected && count(calls, "Disconnect") == 1);
+  EXPECT_TRUE(!fake::snapshot().connected && count(fake::snapshot().calls, "Disconnect") == 1);
   {
     RsaDevice dev({});
     dev.getHardwareTime();
   }
-  EXPECT_TRUE(count(calls, "Connect") == 2 && fake::state().connected);
+  EXPECT_TRUE(count(fake::snapshot().calls, "Connect") == 2 && fake::snapshot().connected);
   // the idle time restarts with every release: still held 200 ms after the second release
   std::this_thread::sleep_for(std::chrono::milliseconds(200));
-  EXPECT_TRUE(fake::state().connected);
+  EXPECT_TRUE(fake::snapshot().connected);
   // another serial (the fake knows one only): disconnects the held one first
   bool threw = false;
   try {
@@ -617,7 +618,7 @@ TEST(RsaDevice, KeepAlive) {
   } catch(std::runtime_error const &) {
     threw = true;
   }
-  EXPECT_TRUE(threw && !fake::state().connected);
+  EXPECT_TRUE(threw && !fake::snapshot().connected);
   // a tracking generator on a held connection is off
   fresh();
   set_keep_alive(std::chrono::seconds(10));
@@ -625,11 +626,11 @@ TEST(RsaDevice, KeepAlive) {
   {
     RsaDevice dev({});
     dev.writeSetting("tg_enable", "true");
-    EXPECT_TRUE(fake::state().tg_enabled);
+    EXPECT_TRUE(fake::snapshot().tg_enabled);
   }
-  EXPECT_TRUE(!fake::state().tg_enabled && fake::state().connected);
+  EXPECT_TRUE(!fake::snapshot().tg_enabled && fake::snapshot().connected);
   drop_connection();
-  EXPECT_TRUE(!fake::state().connected);
+  EXPECT_TRUE(!fake::snapshot().connected);
 }
 
 namespace {
@@ -649,4 +650,82 @@ TEST(RsaDevice, LibraryPathOrder) {
   EXPECT_TRUE(library_path("") == "/from/env.so");
   EXPECT_TRUE(library_path("/from/arg.so") == "/from/arg.so");
   set_env("SOAPY_RSA_API_LIBRARY", "");
+}
+
+// A failed restart (a USB fault while the user tunes, or an AGC step) stops the stream instead of throwing into the host
+TEST(RsaDevice, RestartFailureStopsTheStream) {
+  auto dev = open_device();
+  fake::state().signal.assign(1 << 20, std::complex<float>(0.5F, 0.0F)); // 0 dBm: the AGC attacks at once
+  auto *stream = dev->setupStream(SOAPY_SDR_RX, SOAPY_SDR_CS16);
+  EXPECT_TRUE(dev->activateStream(stream) == 0);
+  std::vector<int16_t> buf(2 * 4096);
+  void *buffs[] = {buf.data()};
+  int flags = 0;
+  long long time_ns = 0;
+  fake::state().run_fails = true;
+  EXPECT_NO_THROW(dev->setFrequency(SOAPY_SDR_RX, 0, 200e6));
+  EXPECT_TRUE(dev->readStream(stream, buffs, 4096, flags, time_ns, timeout_us) == SOAPY_SDR_STREAM_ERROR);
+  EXPECT_NO_THROW(dev->setGain(SOAPY_SDR_RX, 0, 60)); // not streaming: stored only (-30 dBm, 0 dBm of signal is over it)
+  fake::state().run_fails = false;
+  EXPECT_TRUE(dev->activateStream(stream) == 0);
+  EXPECT_TRUE(dev->readStream(stream, buffs, 4096, flags, time_ns, timeout_us) > 0);
+  // the AGC restarts from inside readStream
+  dev->setGainMode(SOAPY_SDR_RX, 0, true);
+  // the next block is 30 dB over the reference level: the AGC raises it
+  fake::state().run_fails = true;
+  int result = 0;
+  EXPECT_NO_THROW(result = dev->readStream(stream, buffs, 4096, flags, time_ns, timeout_us));
+  EXPECT_TRUE(result == SOAPY_SDR_STREAM_ERROR);
+  dev->closeStream(stream);
+}
+
+// Only the handles of open streams are accepted
+TEST(RsaDevice, StreamHandles) {
+  auto dev = open_device();
+  fake::state().signal.assign(4096, std::complex<float>(0, 0));
+  auto *rx = dev->setupStream(SOAPY_SDR_RX, SOAPY_SDR_CS16);
+  dev->closeStream(rx);
+  EXPECT_TRUE(dev->activateStream(rx) == SOAPY_SDR_STREAM_ERROR && !fake::state().running);
+  dev->closeStream(rx); // twice: nothing
+  dev.reset();
+  fresh();
+  fake::state().tg_installed = true;
+  RsaDevice with_tg({});
+  auto *tx = with_tg.setupStream(SOAPY_SDR_TX, SOAPY_SDR_CF32, {}, {});
+  std::vector<int16_t> buf(2 * 16);
+  void *buffs[] = {buf.data()};
+  int flags = 0;
+  long long time_ns = 0;
+  EXPECT_TRUE(with_tg.readStream(tx, buffs, 16, flags, time_ns, timeout_us) == SOAPY_SDR_STREAM_ERROR);
+  with_tg.closeStream(tx);
+}
+
+// A reader thread and a thread that changes settings, as in SDR++ (run under the native-linux-tsan preset for the races)
+TEST(RsaDevice, ConcurrentReadAndSettings) {
+  auto dev = open_device();
+  fake::state().signal.assign(1 << 16, std::complex<float>(0.01F, 0.0F));
+  auto *stream = dev->setupStream(SOAPY_SDR_RX, SOAPY_SDR_CF32);
+  dev->activateStream(stream);
+  std::atomic<bool> done = false;
+  size_t got = 0;
+  std::thread reader([&] {
+    std::vector<std::complex<float>> buf(4096);
+    void *buffs[] = {buf.data()};
+    int flags = 0;
+    long long time_ns = 0;
+    while(!done) {
+      int const n = dev->readStream(stream, buffs, buf.size(), flags, time_ns, timeout_us);
+      got += n > 0 ? static_cast<size_t>(n) : 0;
+    }
+  });
+  for(int i = 0; i < 200; ++i) {
+    dev->setFrequency(SOAPY_SDR_RX, 0, 100e6 + (i * 1e3));
+    dev->setGain(SOAPY_SDR_RX, 0, 40 + (i % 2));
+    dev->setGainMode(SOAPY_SDR_RX, 0, i % 3 == 0);
+    static_cast<void>(dev->readSensor("reference_level_dbm"));
+  }
+  done = true;
+  reader.join();
+  EXPECT_TRUE(got > 0);
+  dev->closeStream(stream);
 }

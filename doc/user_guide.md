@@ -83,7 +83,8 @@ processes get "Failure to claim Tektronix USB interface". The module silences li
 - One analyzer per process, with one RX stream and one TX stream.
 - `setFrequency`, `setGain`, `setSampleRate`, the clock source and RX settings restart a running stream; samples in
   between are lost without a flag. A frequency change costs about 0.6 s, a rate change 1.6 s, a gain change about 10 ms
-  ([measured](rsa507a.md#streaming)).
+  ([measured](rsa507a.md#streaming)). If the restart fails (a USB fault, the analyzer unplugged), the error is logged and
+  the stream stays stopped: `readStream` returns `SOAPY_SDR_STREAM_ERROR` until the host activates the stream again.
 - Never run an alignment (`ALIGN_RunAlignment`): from Linux it shifts all levels until the USB cable is replugged.
 - The vendor library can hang and ignore SIGTERM; later starts then fail to claim the USB interface until the process is
   killed with `kill -9`. Run scripts under `timeout -s KILL`.
