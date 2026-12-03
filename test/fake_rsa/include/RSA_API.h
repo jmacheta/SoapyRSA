@@ -4,6 +4,7 @@
 #define EMBENET_FAKE_RSA_API_H
 
 #include <stdint.h>
+#include <time.h>
 
 #define RSA_API_DLL
 
@@ -26,6 +27,15 @@ typedef struct {
   double scaleFactor;
   uint32_t acqStatus;
 } IQSTRMIQINFO;
+
+typedef struct {
+  bool externalPowerPresent;
+  bool batteryPresent;
+  double batteryChargeLevel;
+  bool batteryCharging;
+  bool batteryOverTemperature;
+  bool batteryHardwareError;
+} POWER_INFO;
 
 enum {
   IQSTRM_STATUS_OVERRANGE = (1 << 0),
@@ -60,6 +70,20 @@ RSA_API_DLL ReturnStatus IQSTREAM_Start();
 RSA_API_DLL ReturnStatus IQSTREAM_Stop();
 RSA_API_DLL ReturnStatus IQSTREAM_GetIQData(void *iqdata, int *iqlen, IQSTRMIQINFO *iqinfo);
 RSA_API_DLL void IQSTREAM_ClearAcqStatus();
+RSA_API_DLL ReturnStatus CONFIG_GetAutoAttenuationEnable(bool *enable);
+RSA_API_DLL ReturnStatus CONFIG_SetAutoAttenuationEnable(bool enable);
+RSA_API_DLL ReturnStatus CONFIG_GetRFPreampEnable(bool *enable);
+RSA_API_DLL ReturnStatus CONFIG_GetRFAttenuator(double *value);
+RSA_API_DLL ReturnStatus CONFIG_SetRFAttenuator(double value);
+RSA_API_DLL ReturnStatus CONFIG_GetExternalRefFrequency(double *extFreq);
+RSA_API_DLL ReturnStatus CONFIG_GetFrequencyReferenceSource(FREQREF_SOURCE *src);
+RSA_API_DLL ReturnStatus DEVICE_GetOverTemperatureStatus(bool *overTemperature);
+RSA_API_DLL ReturnStatus ALIGN_GetWarmupStatus(bool *warmedUp);
+RSA_API_DLL ReturnStatus ALIGN_GetAlignmentNeeded(bool *needed);
+RSA_API_DLL ReturnStatus GNSS_GetHwInstalled(bool *installed);
+RSA_API_DLL ReturnStatus GNSS_GetStatusRxLock(bool *lock);
+RSA_API_DLL ReturnStatus POWER_GetStatus(POWER_INFO *powerInfo);
+RSA_API_DLL ReturnStatus REFTIME_GetCurrentTime(time_t *o_timeSec, uint64_t *o_timeNsec, uint64_t *o_timestamp);
 RSA_API_DLL ReturnStatus REFTIME_GetTimestampRate(uint64_t *o_refTimestampRate);
 
 #ifdef __cplusplus

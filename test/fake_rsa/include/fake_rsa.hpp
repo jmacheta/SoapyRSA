@@ -26,6 +26,18 @@ struct State {
   bool running = false;
   bool connected = false;
   int ext_ref = 0;
+  bool auto_attenuation = true; // Preset: on
+  double attenuator_db = 0;     // what auto attenuation chose, or the manual value
+  bool sensor_calls_fail = false; // every status read returns an error
+  bool over_temperature = false;
+  bool warmed_up = true;
+  bool alignment_needed = false;
+  bool gnss_installed = false;
+  bool gnss_lock = false;
+  double ext_ref_hz = 0; // 0: no reference seen
+  bool battery_present = true;
+  double battery_percent = 80;
+  uint64_t timestamp = 112000000; // REFTIME_GetCurrentTime
   double rate_hz = 56e6;
   size_t position = 0; // next sample of `signal`
 };

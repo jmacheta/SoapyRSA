@@ -94,6 +94,76 @@ ReturnStatus CONFIG_SetFrequencyReferenceSource(FREQREF_SOURCE src) {
   return noError;
 }
 
+ReturnStatus CONFIG_GetFrequencyReferenceSource(FREQREF_SOURCE *src) {
+  *src = static_cast<FREQREF_SOURCE>(state().ext_ref);
+  return noError;
+}
+
+ReturnStatus CONFIG_GetExternalRefFrequency(double *f) {
+  *f = state().ext_ref_hz;
+  return noError;
+}
+
+ReturnStatus CONFIG_SetAutoAttenuationEnable(bool enable) {
+  state().calls += "AutoAtt ";
+  state().auto_attenuation = enable;
+  return noError;
+}
+
+ReturnStatus CONFIG_GetAutoAttenuationEnable(bool *enable) {
+  *enable = state().auto_attenuation;
+  return noError;
+}
+
+ReturnStatus CONFIG_SetRFAttenuator(double value) {
+  state().calls += "Att ";
+  state().attenuator_db = value;
+  return noError;
+}
+
+// the fake's auto attenuation: reference level above -10 dBm needs none, then 1 dB per dB (a stand-in, not the real rule)
+ReturnStatus CONFIG_GetRFAttenuator(double *value) {
+  *value = state().auto_attenuation ? std::clamp(-10 - state().reference_dbm, 0.0, 51.0) : state().attenuator_db;
+  return noError;
+}
+
+ReturnStatus CONFIG_GetRFPreampEnable(bool *enable) {
+  *enable = state().preamp;
+  return noError;
+}
+
+#define FAKE_STATUS(name, arg, field) \
+  ReturnStatus name(arg) { \
+    if(state().sensor_calls_fail) { \
+      return errorFailed; \
+    } \
+    *value = state().field; \
+    return noError; \
+  }
+FAKE_STATUS(DEVICE_GetOverTemperatureStatus, bool *value, over_temperature)
+FAKE_STATUS(ALIGN_GetWarmupStatus, bool *value, warmed_up)
+FAKE_STATUS(ALIGN_GetAlignmentNeeded, bool *value, alignment_needed)
+FAKE_STATUS(GNSS_GetHwInstalled, bool *value, gnss_installed)
+FAKE_STATUS(GNSS_GetStatusRxLock, bool *value, gnss_lock)
+
+ReturnStatus POWER_GetStatus(POWER_INFO *info) {
+  if(state().sensor_calls_fail) {
+    return errorFailed;
+  }
+  *info = {true, state().battery_present, state().battery_percent, false, false, false};
+  return noError;
+}
+
+ReturnStatus REFTIME_GetCurrentTime(time_t *sec, uint64_t *nsec, uint64_t *timestamp) {
+  if(state().sensor_calls_fail) {
+    return errorFailed;
+  }
+  *sec = 1700000000;
+  *nsec = 5;
+  *timestamp = state().timestamp;
+  return noError;
+}
+
 ReturnStatus IQSTREAM_SetAcqBandwidth(double bwHz_req) {
   state().requested_bandwidth_hz = bwHz_req;
   return noError;

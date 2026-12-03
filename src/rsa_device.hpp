@@ -16,6 +16,7 @@ inline constexpr double kBaseRate_Sps = 56e6;           // the IQ stream runs at
 inline constexpr double kBandwidthPerRate = 5.0 / 7.0; // 40 MHz at 56 MS/s
 inline constexpr double kMaxReference_dbm = 30;
 inline constexpr double kMinReference_dbm = -130;
+inline constexpr double kMaxAttenuator_db = 51; // CONFIG_SetRFAttenuator 0..51 dB, 1 dB steps (RSA500A data sheet; the header gives no range)
 inline constexpr double kPreampMaxReference_dbm = -10; // preamp "auto": on at this reference level and below
 // AGC: attack (+10 dB) at once when the block peak is over -1 dBFS or the ADC is over range. Release when the peak stayed under -16 dBFS for
 // 0.25 s: one step (3..30 dB) that puts that peak at -10 dBFS, so the level settles in a few windows (6 dB per second was too slow on the
@@ -32,7 +33,7 @@ SoapySDR::KwargsList find_devices(SoapySDR::Kwargs const &args);
 
 class RsaDevice final : public SoapySDR::Device {
 public:
-  explicit RsaDevice(SoapySDR::Kwargs const &args); // serial=..., ref_clock=internal|external, preamp=auto|on|off
+  explicit RsaDevice(SoapySDR::Kwargs const &args); // serial=..., ref_clock=internal|external (alias of the clock source), preamp=auto|on|off
   ~RsaDevice() override;
 
   std::string getDriverKey() const override { return "rsa"; }
@@ -63,6 +64,21 @@ public:
   void setGainMode(int direction, size_t channel, bool automatic) override;
   bool getGainMode(int direction, size_t channel) const override;
   SoapySDR::Range getGainRange(int direction, size_t channel, std::string const &name) const override;
+  // The overall gain is REF; the base class would distribute it over the elements (REF, PREAMP, ATT)
+  void setGain(int direction, size_t channel, double value) override { setGain(direction, channel, "REF", value); }
+  double getGain(int direction, size_t channel) const override { return getGain(direction, channel, "REF"); }
+  SoapySDR::Range getGainRange(int direction, size_t channel) const override { return getGainRange(direction, channel, "REF"); }
+
+  std::vector<std::string> listClockSources() const override;
+  void setClockSource(std::string const &source) override;
+  std::string getClockSource() const override;
+
+  bool hasHardwareTime(std::string const &what = "") const override;
+  long long getHardwareTime(std::string const &what = "") const override;
+
+  std::vector<std::string> listSensors() const override;
+  SoapySDR::ArgInfo getSensorInfo(std::string const &key) const override;
+  std::string readSensor(std::string const &key) const override;
 
   std::vector<std::string> listFrequencies(int direction, size_t channel) const override;
   void setFrequency(int direction, size_t channel, std::string const &name, double frequency, SoapySDR::Kwargs const &args) override;
@@ -95,6 +111,7 @@ private:
   void stop();
   void apply_if_streaming(); // a setting changed: the API wants the device stopped for it, so a running stream restarts
   bool preamp_on() const;
+  double ticks_to_ns(uint64_t ticks) const;
   double block_time_ns() const;
   void check(RSA_API::ReturnStatus status, char const *what) const;
 
@@ -110,8 +127,13 @@ private:
   double rate_ = 14e6;
   double reference_dbm_ = -30;
   std::string preamp_ = "auto"; // auto | on | off
-  bool external_reference_ = false;
-  bool applied_external_reference_ = false;
+  std::string clock_ = "internal"; // internal | external | gnss
+  std::string applied_clock_ = "internal";
+  bool gnss_installed_ = false;
+  bool attenuation_auto_ = true; // ATT sets it false; REF and AGC set it true
+  double attenuation_db_ = 0;    // the manual attenuation
+  bool applied_ = false;         // start() ran once: the device holds our settings, getGain reads them back
+  bool overrange_ = false;       // the last block was over range
 
   bool stream_open_ = false;
   bool cf32_ = false;
