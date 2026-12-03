@@ -1,24 +1,22 @@
 # get_version_string
-# Derives a semver-ish version string from a base version and the repository's tag/commit state.
-# Owns every fallback/metadata variant itself, so callers never need to assemble a version string
-# by hand.
+# Derives the module version string from a base version and the state of the working tree. The commit is not part of
+# it: soapy_sdr_module_util appends "-<short hash of HEAD>" itself whenever the source is a git checkout.
 #
 # Signature:
 #   get_version_string(<version_out> VERSION <base-version> [LABEL <label>])
 #
 # Parameters:
-# - version_out: variable set to the final version string, e.g.:
-#     "1.2.5"                        -- exact, clean release (HEAD is tag v1.2.5, no local changes)
-#     "1.2.5-alpha"                  -- same, with LABEL "alpha"
-#     "1.2.5+6-gf4083cf"             -- 6 commits past tag v1.2.5
-#     "1.2.5+dirty"                  -- on tag v1.2.5, but with uncommitted local changes
-#     "1.2.5-alpha+6-gf4083cf-dirty" -- combination of the above
-#     "1.2.5+dirty"                  -- also used when git/tags are unavailable at all (no git
-#                                        executable, or CMAKE_SOURCE_DIR isn't a git checkout,
-#                                        e.g. a source tarball) -- can't prove a clean release, so
-#                                        it's never reported as one
-# - VERSION (required): base version, e.g. "1.2.5". Matched against tag "v<base-version>".
+# - version_out: variable set to the version string, e.g.:
+#     "1.2.5"             -- clean working tree (the module then reports "1.2.5-<hash>")
+#     "1.2.5-alpha"       -- same, with LABEL "alpha"
+#     "1.2.5+dirty"       -- uncommitted local changes at configure time
+#     "1.2.5-alpha+dirty" -- combination of the above
+#     "1.2.5+dirty"       -- also used when git is unavailable (no git executable, or CMAKE_SOURCE_DIR isn't a git
+#                            checkout, e.g. a source tarball): a clean tree can't be proven, so it's never reported
+# - VERSION (required): base version, e.g. "1.2.5".
 # - LABEL (optional): extra tag inserted as a semver prerelease component, e.g. "alpha", "rc1".
+#
+# The state is read when CMake configures: changes made after the last configure are not seen.
 function (get_version_string version_out)
   set(oneValueArgs VERSION LABEL)
   cmake_parse_arguments(arg "" "${oneValueArgs}" "" ${ARGN})
@@ -35,20 +33,16 @@ function (get_version_string version_out)
   find_package(Git QUIET)
   if (GIT_FOUND)
     execute_process(
-      COMMAND ${GIT_EXECUTABLE} -C ${CMAKE_SOURCE_DIR} describe --tags --dirty --always --match "v${arg_VERSION}" OUTPUT_VARIABLE describe_output
-      OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE describe_result
+      COMMAND ${GIT_EXECUTABLE} -C ${CMAKE_SOURCE_DIR} describe --dirty --always OUTPUT_VARIABLE describe_output OUTPUT_STRIP_TRAILING_WHITESPACE
+      RESULT_VARIABLE describe_result
     )
   endif ()
 
   if (NOT GIT_FOUND OR NOT describe_result EQUAL 0)
     message(WARNING "Could not determine git version info for ${CMAKE_SOURCE_DIR}: treating as an unreleased, dirty build")
-    set(${version_out} "${version_string}+dirty" PARENT_SCOPE)
-    return()
-  endif ()
-
-  if (NOT describe_output STREQUAL "v${arg_VERSION}")
-    string(REPLACE "v${arg_VERSION}-" "" describe_output "${describe_output}")
-    string(APPEND version_string "+${describe_output}")
+    string(APPEND version_string "+dirty")
+  elseif (describe_output MATCHES "-dirty$")
+    string(APPEND version_string "+dirty")
   endif ()
 
   set(${version_out} "${version_string}" PARENT_SCOPE)
