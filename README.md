@@ -36,15 +36,20 @@ SoapySDRUtil --args=driver=rsa --rate=14e6 --direction=RX --channels=0
 gqrx          # device string: driver=rsa
 ```
 
-Device arguments: `serial=B010676` (default: the first found), `ref_clock=internal|external`, `preamp=auto|on|off`.
+Device arguments: `serial=B010676` (default: the first found), `ref_clock=internal|external` (alias of the clock source), `preamp=auto|on|off`.
 
 | Soapy | Mapping |
 | --- | --- |
 | Sample rate | the nearest of 56e6 / 2^N (a warning when it was not exact) |
 | Bandwidth | not a setting: the API ties it to the rate (5/7 of it). `listBandwidths` is empty (SDR++ hides its selector), `setBandwidth` is ignored, `getBandwidth` gives 5/7 of the rate; a narrower bandwidth comes with a lower rate |
 | Gain `REF` (0..160 dB) | headroom under the highest reference level: reference level = +30 dBm - gain (default gain 60 = -30 dBm). Gain mode automatic (AGC, `setGainMode`): +10 dB reference level at once when a block peaks over -1 dBFS or the ADC is over range, after 0.25 s with the peak under -16 dBFS one step down that puts the peak at -10 dBFS (3..30 dB), never under -50 dBm; each step restarts the stream (about 10 ms) |
+| Gain `PREAMP` (0..1) | the RF preamp on or off (the API gives no preamp gain, so the range is 0 or 1; the noise floor gain is about 19 dB, see `preamp`). Sets the setting `preamp` to `on` or `off`; the read-back is `CONFIG_GetRFPreampEnable` |
+| Gain `ATT` (0..51 dB, step 1) | the RF attenuator, manual: turns auto attenuation off (`CONFIG_SetAutoAttenuationEnable(false)`). Setting `REF` or turning the AGC on returns to auto attenuation. The API counts the attenuator in negative dB (0 to -51); the element is the positive value. The read-back is `CONFIG_GetRFAttenuator` (also what auto attenuation chose: 13 dB at -30 dBm reference level, 51 dB at +10 dBm). The overall `setGain`/`getGain` mean `REF` only, never a distribution over the elements |
+| Clock source | `internal`, `external` (10 MHz input), `gnss` only when `GNSS_GetHwInstalled` says so. The setting `ref_clock` is the same thing. A source without signal (the API: "Local oscillator did not achieve lock") is logged and the module stays on the previous one |
+| GNSS hardware only | settings `gnss_antenna_power` (`true`/`false`, DC bias of the antenna input, off by default) and `gnss_system` (`gps+glonass` default, `gps+beidou`, `gps`, `glonass`, `beidou`); time source `gnss` (`CONFIG_SetEnableGnssTimeRefAlign`; `internal` is the default). The receiver is switched on (`GNSS_SetEnable`) only when one of these or the clock source `gnss` is used |
+| Hardware time | `hasHardwareTime` is true; `getHardwareTime` is the 112 MHz timestamp counter (`REFTIME_GetCurrentTime`) in ns, the clock of the `timeNs` of `readStream`. No `setHardwareTime`: `REFTIME_SetReferenceTime` only maps the counter to wall time, it cannot set it |
+| Sensors | read only: `over_temperature`, `warmed_up`, `alignment_needed` (read only: the module never runs an alignment), `adc_overrange` (last block), `reference_level_dbm`, `ref_locked` (external reference selected and a frequency detected), `external_power`, `battery_percent` (empty without battery), `gnss_locked` (GNSS hardware only). A failed API call gives `error: ...`, never an exception |
 | Setting `preamp` | `auto` (default): RF preamp on at reference level <= -10 dBm (gain >= 40), where it lowers the noise floor by up to 19 dB (-65 to -82 dBm per 2 MHz at 2.4 GHz); `on`, `off` |
-| Setting `ref_clock` | `internal` or `external` (10 MHz input) |
 | Formats | `CS16` (native, the int16 of the API) and `CF32` |
 | CF32 scale | `|x| = 1` is a signal at the reference level (volts into 50 ohm over the volts of the reference level); dBm = 20 log10 |x| + reference level (up to the convention of power: peak or RMS, see below) |
 | CS16 scale | raw counts; the full scale reported by `getNativeStreamFormat` is the count of a signal at the reference level once a block has been read (32768 before) |
@@ -54,7 +59,7 @@ Device arguments: `serial=B010676` (default: the first found), `ref_clock=intern
 ## Limits
 
 - **RX only, one channel, one device per process** (the API allows one), one open stream.
-- **Retune restarts the stream.** The API wants the device stopped for every setting, so `setFrequency`, `setGain`, `setSampleRate` and the settings stop
+- **Retune restarts the stream.** The API wants the device stopped for every setting, so `setFrequency`, `setGain` (any element), `setSampleRate`, the clock source and the settings stop
   and restart the stream when it runs (the samples in between are lost, not flagged). Measured on the RSA507A (14 MS/s, 5 retunes each, set call until the first
   samples): frequency about 0.6 s (the first one up to 1.4 s), sample rate about 1.6 s, gain about 10 ms. Settings made before
   `activateStream` cost nothing extra.
@@ -62,7 +67,8 @@ Device arguments: `serial=B010676` (default: the first found), `ref_clock=intern
 - Never `ALIGN_RunAlignment` (it shifted the levels by about -5.6 dB until the cable was replugged): the module does not call it.
 - One hang at 56 MS/s was seen with this API that ignored SIGTERM; the next start then says "Failure to claim Tektronix USB interface" until the process is killed
   with `kill -9`. Use `timeout -s KILL` in scripts.
-- Not verified: the power convention of `scaleFactor` (peak or RMS, a possible 3 dB offset), `ref_clock=external`, rates below 14 MS/s,
+- Tracking generator (`TRKGEN_GetHwInstalled` is true on the RSA507A B010676): not implemented, the module is RX only.
+- Not verified: the power convention of `scaleFactor` (peak or RMS, a possible 3 dB offset), a real external reference (`ref_locked` true), `gnss` as the clock source and `gnss_antenna_power` (no antenna was connected), `external_power`/`battery_percent` (`POWER_GetStatus` fails with 3502 "not available" on this unit, the sensors say so), `getHardwareTime` against the stream timestamps, rates below 14 MS/s,
   RSA models other than the RSA507A.
 
 ## Verified on the RSA507A B010676 (USB 3, API 1.0.0014, 2026-12-03)
@@ -71,6 +77,13 @@ Device arguments: `serial=B010676` (default: the first found), `ref_clock=intern
 - 30 s of `readStream` from Python (CS16): 14 MS/s delivers 13.9988 MS/s by wall time and 14.0000 by the hardware timestamps, 56 MS/s 55.9964 and 56.0000;
   no overflow and no timeout; the longest gap between two reads 8.3 ms and 5.2 ms.
 - CF32 level at 2427 MHz, 56 MS/s, gain 60 (reference level -30 dBm), median noise in 2 MHz: -82.9 dBm with the preamp (`auto`), -63.4 dBm with `preamp=off`.
+- Gain elements at 2427 MHz, 14 MS/s, CF32, reference level -30 dBm (REF 60), noise in 2 MHz from a plain FFT estimate (not the median of the line above, so
+  not comparable with it): preamp on -77.5 dBm with `ATT` 0, -75.0 with `ATT` 20; preamp off -72.8 with `ATT` 0, -55.4 with `ATT` 20. The read-back of `ATT`
+  and `PREAMP` follows the settings. Each change restarts the stream (5 to 30 ms).
+- `getHardwareTime` advances with real time (50.2 ms per 50 ms sleep) and shares the epoch of the `readStream` timestamps (the stream lags it by the unread blocks).
+  Sensors on the unit: over_temperature false, warmed_up false, alignment_needed true (never run), gnss_locked false (no antenna).
+  GNSS enable, system `gps` and time source `gnss` switched at run time without error.
+- AGC settling (0.25 s window, one-step release): from gain 100 it reaches its final level (gain 50) in 0.1 s, from gain 0 in about 0.5 s (two steps).
 
 ## Layout
 
