@@ -20,7 +20,7 @@ using LibraryHandle = void *;
  *
  * @return the handle, never closed; or the loader's error message
  */
-std::expected<LibraryHandle, std::string> open_library(std::string const &path);
+[[nodiscard]] std::expected<LibraryHandle, std::string> open_library(std::string const &path);
 
 /**
  * Looks up an exported function.
@@ -30,7 +30,7 @@ std::expected<LibraryHandle, std::string> open_library(std::string const &path);
  *
  * @return the address, or nullptr when the library does not export it
  */
-void *find_symbol(LibraryHandle handle, char const *name);
+[[nodiscard]] void *find_symbol(LibraryHandle handle, char const *name);
 
 /**
  * Accepts or refuses the vendor API version. Linux: 1.x only (2.0.0096 duplicates every IQ block). Windows: anything, with a log line (the
@@ -40,7 +40,7 @@ void *find_symbol(LibraryHandle handle, char const *name);
  *
  * @return nothing, or why the version is refused
  */
-std::expected<void, std::string> check_api_version(std::string_view version);
+[[nodiscard]] std::expected<void, std::string> check_api_version(std::string_view version);
 
 } // namespace soapy_rsa
 

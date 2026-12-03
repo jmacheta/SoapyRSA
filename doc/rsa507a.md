@@ -50,7 +50,7 @@ without an overflow or a timestamp gap, and an FM station stood the same 9 dB ab
 
 The AGC, set to a 0.25 s window and a one-step release, settled from gain 100 to its final gain of 50 in 0.1 s, and from
 gain 0 in about 0.5 s, in two steps. Its thresholds and the reasons for them are documented with the constants in
-`src/include/soapy_rsa/rsa_device.hpp`.
+`src/rsa_device.cpp`.
 
 ## Time, sensors and options
 

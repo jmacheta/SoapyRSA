@@ -61,7 +61,7 @@ namespace soapy_rsa {
 
 struct Api {
 #define X(name) decltype(&RSA_API::name) name = nullptr; // NOLINT(bugprone-macro-parentheses,cppcoreguidelines-macro-usage): a declarator
-  SOAPY_RSA_FUNCTIONS(X) //NOLINT(readability-identifier-naming): not our code
+  SOAPY_RSA_FUNCTIONS(X)                                 // NOLINT(readability-identifier-naming): not our code
 #undef X
 };
 
@@ -72,7 +72,7 @@ struct Api {
  *
  * @return from_args, else the environment variable SOAPY_RSA_API_LIBRARY, else the path found at configure time
  */
-std::string library_path(std::string_view from_args);
+[[nodiscard]] std::string library_path(std::string_view from_args);
 
 /**
  * Opens the library, resolves the functions and checks the API version (rule per platform: library.hpp).
@@ -81,7 +81,7 @@ std::string library_path(std::string_view from_args);
  *
  * @return the functions, or why the library is not usable
  */
-std::expected<Api, std::string> load_api(std::string_view library_from_args = {});
+[[nodiscard]] std::expected<Api, std::string> load_api(std::string_view library_from_args = {});
 
 /**
  * Reads the vendor API version.
@@ -90,7 +90,7 @@ std::expected<Api, std::string> load_api(std::string_view library_from_args = {}
  *
  * @return the DEVICE_GetAPIVersion string, or why the call failed
  */
-std::expected<std::string, std::string> version_of(Api const &api);
+[[nodiscard]] std::expected<std::string, std::string> version_of(Api const &api);
 
 /**
  * The process-wide functions, loaded by the first call. A failure (library missing, symbol missing, API version refused) is kept and
@@ -100,14 +100,14 @@ std::expected<std::string, std::string> version_of(Api const &api);
  *
  * @return the functions, or why the library is not usable
  */
-std::expected<Api const *, std::string> api(std::string_view library_from_args = {});
+[[nodiscard]] std::expected<Api const *, std::string> api(std::string_view library_from_args = {});
 
 /**
  * Searches for analyzers (DEVICE_Search). Not to be called while connected: Holder in rsa_device.cpp lists the held one from memory.
  *
  * @return the analyzers found, or why the search failed
  */
-std::expected<std::vector<FoundDevice>, std::string> search();
+[[nodiscard]] std::expected<std::vector<FoundDevice>, std::string> search();
 
 } // namespace soapy_rsa
 

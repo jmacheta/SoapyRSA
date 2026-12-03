@@ -13,6 +13,13 @@ Rules no tool checks:
 - names carry their unit (`center_hz`, `reference_dbm`);
 - data members have no prefix or suffix (`agc_seconds`, not `agc_seconds_` or `m_agc_seconds`);
 - overrides of `SoapySDR::Device` keep SoapySDR's camelCase names;
+- a function that returns a value is `[[nodiscard]]`; a result that is not needed is consumed with `std::ignore =` and
+  a comment saying why;
+- a function that answers a yes/no question is named as one (`is_streaming`, `is_tg_installed`);
+- a class definition holds declarations only; a function that must be inline is defined after the class, marked
+  `inline`;
+- a header carries only what its users need: constants and helpers used by one source file live in that file's
+  anonymous namespace;
 - an unused parameter keeps its name and is consumed with `std::ignore = name;` at the top of the body;
 - an `std::expected`, `std::optional` or pointer is tested explicitly (`has_value()`, `== nullptr`), never with `!` or
   as a bare condition;

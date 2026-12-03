@@ -17,8 +17,8 @@
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
+#include <cstddef>
 #include <cstdint>
-#include <cstring>
 #include <ctime>
 #include <exception>
 #include <expected>
@@ -40,13 +40,110 @@ namespace {
 
 using namespace RSA_API;
 
+constexpr double base_rate_sps = 56e6; // the IQ stream runs at 56 MS/s / 2^N, N 0..12
+constexpr int max_rate_exponent = 12;
+constexpr double min_frequency_hz = 9e3;
+constexpr uint64_t default_tick_rate_hz = 112000000; // until REFTIME_GetTimestampRate tells
+// What a new device starts with
+constexpr double default_center_hz = 100e6;
+constexpr double default_rate_sps = 14e6;
+constexpr double default_reference_dbm = -30;
+constexpr double default_tg_level_dbm = -20;
+constexpr double default_tx_rate_sps = 1e6;
+constexpr double bandwidth_per_rate = 5.0 / 7.0; // 40 MHz at 56 MS/s
+constexpr double max_reference_dbm = 30;
+constexpr double min_reference_dbm = -130;
+constexpr double max_attenuator_db = 51;         // CONFIG_SetRFAttenuator 0..51 dB, 1 dB steps (RSA500A data sheet; the header gives no range)
+constexpr double preamp_max_reference_dbm = -10; // preamp setting true: on at this reference level and below
+// Tracking generator output level range: the RSA500A data sheet (the vendor header gives none)
+constexpr double tg_min_level_dbm = -43;
+constexpr double tg_max_level_dbm = -3;
+// AGC: attack (+10 dB) at once when the block peak is over -1 dBFS or the ADC is over range. Release when the peak stayed under -16 dBFS for
+// 0.25 s: one step (3..30 dB) that puts that peak at -10 dBFS, so the level settles in a few windows (6 dB per second was too slow on the
+// bench). Attack and release thresholds are 15 dB apart, more than the attack step, so the two do not alternate; a wider gap (-25 dBFS, tried)
+// left the level at -6 dBm, above the preamp threshold. A burst that a window misses is caught by the attack. Never under -50 dBm, where the
+// noise floor with the preamp stops falling (measured -82.5 dBm/2 MHz at -30, -84 at -40 and -50).
+constexpr double agc_min_reference_dbm = -50;
+constexpr double agc_release_dbfs = -16;
+constexpr double agc_target_dbfs = -10;
+constexpr std::chrono::milliseconds agc_release{250};
+constexpr double agc_no_peak_dbfs = -200; // no block seen in the window yet
+
+// After the last device is destroyed the connection is kept this long (disconnecting costs 4 s, connecting 4 s): a new device of the same
+// serial within the time reuses it. A different serial, or the process exit, disconnects at once.
+constexpr std::chrono::seconds keep_alive{30};
+// Largest element count of one readStream or writeStream
+constexpr size_t stream_mtu = 65536;
+
 constexpr std::string_view gain_ref = "REF";
 constexpr std::string_view gain_tg = "TG";
 constexpr std::string_view gain_att = "ATT";
 
-// GNSS_SATSYS by the names of the gnss_system setting
-constexpr auto gnss_systems = std::to_array<std::pair<std::string_view, GNSS_SATSYS>>(
-    {{"gps+glonass", GNSS_GPS_GLONASS}, {"gps+beidou", GNSS_GPS_BEIDOU}, {"gps", GNSS_GPS}, {"glonass", GNSS_GLONASS}, {"beidou", GNSS_BEIDOU}});
+// The names SoapySDR and the settings use for the choices
+template <typename Enum, size_t Size> using Names = std::array<std::pair<std::string_view, Enum>, Size>;
+constexpr auto clock_names = std::to_array<std::pair<std::string_view, ClockSource>>(
+    {{"internal", ClockSource::internal}, {"external", ClockSource::external}, {"gnss", ClockSource::gnss}});
+constexpr auto time_names = std::to_array<std::pair<std::string_view, TimeSource>>({{"internal", TimeSource::internal}, {"gnss", TimeSource::gnss}});
+constexpr auto gnss_system_names = std::to_array<std::pair<std::string_view, GnssSystem>>({{"gps+glonass", GnssSystem::gps_glonass},
+                                                                                           {"gps+beidou", GnssSystem::gps_beidou},
+                                                                                           {"gps", GnssSystem::gps},
+                                                                                           {"glonass", GnssSystem::glonass},
+                                                                                           {"beidou", GnssSystem::beidou}});
+
+template <typename Enum, size_t Size> std::optional<Enum> from_name(Names<Enum, Size> const &names, std::string_view name) {
+  for(auto const &[entry_name, value] : names) {
+    if(entry_name == name) {
+      return value;
+    }
+  }
+  return std::nullopt;
+}
+
+template <typename Enum, size_t Size> std::string name_of(Names<Enum, Size> const &names, Enum value) {
+  for(auto const &[name, entry_value] : names) {
+    if(entry_value == value) {
+      return std::string(name);
+    }
+  }
+  return {};
+}
+
+template <typename Enum, size_t Size> std::vector<std::string> names_of(Names<Enum, Size> const &names, std::vector<Enum> const &values) {
+  std::vector<std::string> result{};
+  result.reserve(values.size());
+  for(auto const value : values) {
+    result.push_back(name_of(names, value));
+  }
+  return result;
+}
+
+FREQREF_SOURCE vendor_source(ClockSource clock) {
+  switch(clock) {
+  case ClockSource::internal:
+    return FRS_INTERNAL;
+  case ClockSource::external:
+    return FRS_EXTREF;
+  case ClockSource::gnss:
+    return FRS_GNSS;
+  }
+  return FRS_INTERNAL;
+}
+
+GNSS_SATSYS vendor_system(GnssSystem system) {
+  switch(system) {
+  case GnssSystem::gps_glonass:
+    return GNSS_GPS_GLONASS;
+  case GnssSystem::gps_beidou:
+    return GNSS_GPS_BEIDOU;
+  case GnssSystem::gps:
+    return GNSS_GPS;
+  case GnssSystem::glonass:
+    return GNSS_GLONASS;
+  case GnssSystem::beidou:
+    return GNSS_BEIDOU;
+  }
+  return GNSS_GPS_GLONASS;
+}
 
 // Highest tuning frequency by model, from the data sheets. The RSA306 and 500A series share the 40 MHz IQ stream.
 struct Model {
@@ -60,13 +157,6 @@ constexpr auto models = std::to_array<Model>({{.prefix = "RSA306", .max_hz = 6.2
                                               {.prefix = "RSA513", .max_hz = 13.6e9},
                                               {.prefix = "RSA518", .max_hz = 18e9}});
 
-FREQREF_SOURCE reference_source(std::string_view name) {
-  if(name == "gnss") {
-    return FRS_GNSS;
-  }
-  return name == "external" ? FRS_EXTREF : FRS_INTERNAL;
-}
-
 // An unknown type gets the range of the RSA507A, the model the module was run on
 double model_max_frequency_hz(std::string_view type) {
   for(auto const &model : models) {
@@ -75,16 +165,6 @@ double model_max_frequency_hz(std::string_view type) {
     }
   }
   return 7.5e9; // NOLINT(readability-magic-numbers): the RSA507 row of the table
-}
-
-// The name was checked against the table when it was set
-GNSS_SATSYS gnss_system_of(std::string_view name) {
-  for(auto const &[system_name, system] : gnss_systems) {
-    if(system_name == name) {
-      return system;
-    }
-  }
-  return gnss_systems.front().second;
 }
 
 // "true"/"false"; the old preamp values auto and on mean true, off means false
@@ -105,13 +185,6 @@ void check_status(Api const &api, ReturnStatus status, char const *what) {
     throw std::runtime_error(std::format("RSA {} failed: {} ({})", what, api.DEVICE_GetErrorString(status), static_cast<int>(status)));
   }
 }
-
-struct Link {
-  FoundDevice device;
-  bool gnss = false;
-  bool tg = false;
-  uint64_t tick_rate_hz = default_tick_rate_hz;
-};
 
 constexpr double impedance_ohm = 50.0;
 constexpr std::chrono::microseconds read_poll_interval{200}; // readStream waits for the next block in these steps
@@ -141,12 +214,12 @@ public:
   Holder &operator=(Holder &&) = delete;
 
   // A device is made: the analyzer to use (from memory when held), and nobody else may have one. A held connection of another serial goes.
-  std::expected<FoundDevice, std::string> claim(std::string const &serial) {
+  [[nodiscard]] std::expected<FoundDevice, std::string> claim(std::string const &serial) {
     std::scoped_lock const lock(mutex);
     if(alive) {
       return std::unexpected("RSA: a device is already open in this process (the API allows one)");
     }
-    if(link && !serial.empty() && serial != link->device.serial) {
+    if(link.has_value() && !serial.empty() && serial != link->device.serial) {
       disconnect();
     }
     FoundDevice chosen{};
@@ -170,7 +243,7 @@ public:
   }
 
   // The device needs the hardware: the held connection, or a new one (about 4 s). Throws.
-  Link connect(Api const &api, FoundDevice const &want) {
+  [[nodiscard]] Link connect(Api const &api, FoundDevice const &want) {
     std::scoped_lock const lock(mutex);
     if(link.has_value()) {
       SoapySDR::log(SOAPY_SDR_DEBUG, "RSA: reusing the held connection");
@@ -194,10 +267,10 @@ public:
         throw std::runtime_error("RSA: REFTIME_GetTimestampRate returned 0");
       }
       bool gnss = false;
-      made.gnss = api.GNSS_GetHwInstalled(&gnss) == noError && gnss;
+      made.gnss_installed = api.GNSS_GetHwInstalled(&gnss) == noError && gnss;
       bool generator = false;
-      made.tg = api.TRKGEN_GetHwInstalled(&generator) == noError && generator;
-      if(made.tg) {
+      made.tg_installed = api.TRKGEN_GetHwInstalled(&generator) == noError && generator;
+      if(made.tg_installed) {
         api.TRKGEN_SetEnable(false); // never transmit unless asked
       }
     } catch(...) {
@@ -239,7 +312,7 @@ public:
   }
 
   // The held analyzer from memory, else a search. Under mutex: a search must not overlap a connect or disconnect.
-  std::expected<std::vector<FoundDevice>, std::string> devices() {
+  [[nodiscard]] std::expected<std::vector<FoundDevice>, std::string> devices() {
     std::scoped_lock const lock(mutex);
     if(link.has_value()) {
       return std::vector<FoundDevice>{link->device};
@@ -284,10 +357,28 @@ Holder &holder() {
   return instance;
 }
 
+std::string argument(SoapySDR::Kwargs const &args, char const *key, std::string const &fallback) {
+  auto const it = args.find(key);
+  return it != args.end() ? it->second : fallback;
+}
+
 // The device argument rsa_library: the vendor library to load (used by the first call of the process, see doc/user_guide.md)
-std::string library_arg(SoapySDR::Kwargs const &args) {
-  auto const it = args.find("rsa_library");
-  return it != args.end() ? it->second : std::string{};
+std::string library_arg(SoapySDR::Kwargs const &args) { return argument(args, "rsa_library", ""); }
+
+Api const *load_or_throw(SoapySDR::Kwargs const &args) {
+  auto const loaded = api(library_arg(args));
+  if(!loaded.has_value()) {
+    throw std::runtime_error("RSA: " + loaded.error());
+  }
+  return *loaded;
+}
+
+FoundDevice claim_or_throw(SoapySDR::Kwargs const &args) {
+  auto chosen = holder().claim(argument(args, "serial", ""));
+  if(!chosen.has_value()) {
+    throw std::runtime_error(chosen.error());
+  }
+  return std::move(*chosen);
 }
 
 } // namespace
@@ -315,38 +406,31 @@ SoapySDR::KwargsList find_devices(SoapySDR::Kwargs const &args) {
   return result;
 }
 
-RsaDevice::RsaDevice(SoapySDR::Kwargs const &args) {
-  auto const loaded = api(library_arg(args));
-  if(!loaded.has_value()) {
-    throw std::runtime_error("RSA: " + loaded.error());
-  }
-  vendor_api = *loaded;
-  api_version = version_of(*vendor_api).value_or("unknown");
+// No connection yet (it costs 4 s): the hardware is touched by the first call that needs it. The type gives the model, so the frequency range.
+RsaDevice::RsaDevice(SoapySDR::Kwargs const &args)
+    : vendor_api(load_or_throw(args)), api_version(version_of(*vendor_api).value_or("unknown")), settings(settings_from(args)),
+      device(claim_or_throw(args)), max_frequency_hz(model_max_frequency_hz(device.type)) {
+  SoapySDR::log(SOAPY_SDR_DEBUG, std::format("RSA: {} {}, API {}", device.type, device.serial, api_version));
+}
 
-  auto const get = [&](char const *key, std::string const &fallback) {
-    auto const it = args.find(key);
-    return it != args.end() ? it->second : fallback;
-  };
-  clock = get("ref_clock", "internal");
-  if(clock != "internal" && clock != "external") {
+RsaDevice::Settings RsaDevice::settings_from(SoapySDR::Kwargs const &args) {
+  Settings parsed{.center_hz = default_center_hz,
+                  .rate_sps = default_rate_sps,
+                  .reference_dbm = default_reference_dbm,
+                  .tg_level_dbm = default_tg_level_dbm,
+                  .tx_rate_sps = default_tx_rate_sps};
+  auto const clock = from_name(clock_names, argument(args, "ref_clock", "internal"));
+  if(!clock.has_value() || *clock == ClockSource::gnss) {
     throw std::invalid_argument("RSA: ref_clock must be internal or external");
   }
-  if(auto const parsed = parse_bool(get("preamp", "true"), true); parsed.has_value()) {
-    preamp = *parsed;
+  parsed.clock = *clock;
+  auto const preamp = argument(args, "preamp", "true");
+  if(auto const flag = parse_bool(preamp, true); flag.has_value()) {
+    parsed.preamp = *flag;
   } else {
-    SoapySDR::log(SOAPY_SDR_WARNING, std::format("RSA: preamp={} is not true or false, ignored", get("preamp", "")));
+    SoapySDR::log(SOAPY_SDR_WARNING, std::format("RSA: preamp={} is not true or false, ignored", preamp));
   }
-
-  // No connection yet (it costs 4 s): the hardware is touched by the first call that needs it. The type gives the model, so the frequency range.
-  auto const chosen = holder().claim(get("serial", ""));
-  if(!chosen.has_value()) {
-    throw std::runtime_error(chosen.error());
-  }
-  found = *chosen;
-  serial = chosen->serial;
-  type = chosen->type;
-  max_frequency_hz = model_max_frequency_hz(type);
-  SoapySDR::log(SOAPY_SDR_DEBUG, std::format("RSA: {} {}, API {}", type, serial, api_version));
+  return parsed;
 }
 
 // Stream and generator stop in any case: nothing streams or transmits on a connection that is held idle. The analyzer is left as a new device
@@ -354,17 +438,17 @@ RsaDevice::RsaDevice(SoapySDR::Kwargs const &args) {
 RsaDevice::~RsaDevice() {
   {
     std::scoped_lock const lock(mutex);
-    if(connected) {
+    if(link.has_value()) {
       stop();
-      if(tg_installed) {
+      if(is_tg_installed()) {
         vendor_api->TRKGEN_SetEnable(false);
       }
-      if(applied_gnss) {
+      if(applied.gnss_on) {
         vendor_api->CONFIG_SetEnableGnssTimeRefAlign(false);
         vendor_api->GNSS_SetAntennaPower(false);
         vendor_api->GNSS_SetEnable(false);
       }
-      if(applied_clock != "internal") {
+      if(applied.clock != ClockSource::internal) {
         vendor_api->CONFIG_SetFrequencyReferenceSource(FRS_INTERNAL);
       }
     }
@@ -374,15 +458,11 @@ RsaDevice::~RsaDevice() {
 
 // The first call that needs the hardware (mutex held)
 void RsaDevice::connect() const {
-  if(connected) {
+  if(link.has_value()) {
     return;
   }
-  auto const link = holder().connect(*vendor_api, found);
-  tick_rate_hz = link.tick_rate_hz;
-  gnss_installed = link.gnss;
-  tg_installed = link.tg;
-  connected = true;
-  SoapySDR::log(SOAPY_SDR_INFO, std::format("RSA: {} {}, API {}", type, serial, api_version));
+  link = holder().connect(*vendor_api, device);
+  SoapySDR::log(SOAPY_SDR_INFO, std::format("RSA: {} {}, API {}", device.type, device.serial, api_version));
 }
 
 bool RsaDevice::try_connect() const {
@@ -395,7 +475,7 @@ bool RsaDevice::try_connect() const {
   return true;
 }
 
-bool RsaDevice::tg_available() const { return try_connect() && tg_installed; }
+bool RsaDevice::is_tg_available() const { return try_connect() && is_tg_installed(); }
 
 void RsaDevice::warn_failed(int status, char const *what) const {
   if(status != noError) {
@@ -409,66 +489,101 @@ size_t RsaDevice::getNumChannels(int direction) const {
     return 1;
   }
   std::scoped_lock const lock(mutex);
-  return tg_available() ? 1 : 0;
+  return is_tg_available() ? 1 : 0;
 }
+
+std::string RsaDevice::getDriverKey() const { return "rsa"; }
+
+std::string RsaDevice::getHardwareKey() const { return device.type; }
+
+SoapySDR::Kwargs RsaDevice::getHardwareInfo() const { return {{"serial", device.serial}, {"api_version", api_version}}; }
+
+bool RsaDevice::getFullDuplex(int direction, size_t channel) const {
+  std::ignore = direction;
+  std::ignore = channel;
+  return false;
+}
+
+bool RsaDevice::is_gnss_installed() const { return link.has_value() && link->gnss_installed; }
+
+bool RsaDevice::is_tg_installed() const { return link.has_value() && link->tg_installed; }
+
+bool RsaDevice::is_streaming() const { return rx.has_value() && rx->running; }
+
+bool RsaDevice::is_tg_on() const { return settings.tg_enable || (tx.has_value() && tx->active); }
+
+// NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast): SoapySDR::Stream is an incomplete type that only carries an address
+SoapySDR::Stream *RsaDevice::rx_handle() { return reinterpret_cast<SoapySDR::Stream *>(&rx); }
+SoapySDR::Stream *RsaDevice::tx_handle() { return reinterpret_cast<SoapySDR::Stream *>(&tx); }
+// NOLINTEND(cppcoreguidelines-pro-type-reinterpret-cast)
 
 void RsaDevice::check(int status, char const *what) const { check_status(*vendor_api, static_cast<ReturnStatus>(status), what); }
 
-bool RsaDevice::preamp_on() const { return preamp && reference_dbm <= preamp_max_reference_dbm; }
+bool RsaDevice::is_preamp_on() const { return settings.preamp && settings.reference_dbm <= preamp_max_reference_dbm; }
 
 // Settings only change with the device stopped: stop stream, DEVICE_Stop, change, DEVICE_Run, IQSTREAM_Start
 void RsaDevice::stop() {
-  if(!connected) {
+  if(!link.has_value()) {
     return;
   }
-  if(streaming) {
+  if(is_streaming()) {
     vendor_api->IQSTREAM_Stop();
   }
   vendor_api->DEVICE_Stop();
-  streaming = false;
-  raw_len = raw_pos = 0;
+  if(rx.has_value()) {
+    rx->running = false;
+  }
+  block.unread = {};
+  block.pairs = 0;
 }
 
-void RsaDevice::start() {
+// Starts the open RX stream with the settings
+void RsaDevice::start(RxStream &stream) {
   connect();
   try {
-    check(vendor_api->CONFIG_SetCenterFreq(center_hz), "CONFIG_SetCenterFreq");
-    check(vendor_api->CONFIG_SetAutoAttenuationEnable(attenuation_auto), "CONFIG_SetAutoAttenuationEnable");
-    check(vendor_api->CONFIG_SetReferenceLevel(reference_dbm), "CONFIG_SetReferenceLevel");
-    if(!attenuation_auto) {
-      check(vendor_api->CONFIG_SetRFAttenuator(-attenuation_db), "CONFIG_SetRFAttenuator"); // the API counts it in negative dB (0 to -51)
+    check(vendor_api->CONFIG_SetCenterFreq(settings.center_hz), "CONFIG_SetCenterFreq");
+    check(vendor_api->CONFIG_SetAutoAttenuationEnable(settings.attenuation_auto), "CONFIG_SetAutoAttenuationEnable");
+    check(vendor_api->CONFIG_SetReferenceLevel(settings.reference_dbm), "CONFIG_SetReferenceLevel");
+    if(!settings.attenuation_auto) {
+      // the API counts it in negative dB (0 to -51)
+      check(vendor_api->CONFIG_SetRFAttenuator(-settings.attenuation_db), "CONFIG_SetRFAttenuator");
     }
     // The API leaves the preamp off, and the reference level alone does not lower the noise floor (-65 dBm in 2 MHz at 2.4 GHz); the preamp
     // gives -82 dBm. scaleFactor includes its gain, so the levels read the same.
-    check(vendor_api->CONFIG_SetRFPreampEnable(preamp_on()), "CONFIG_SetRFPreampEnable");
+    check(vendor_api->CONFIG_SetRFPreampEnable(is_preamp_on()), "CONFIG_SetRFPreampEnable");
     apply_gnss();
-    if(clock != applied_clock) {
+    if(settings.clock != applied.clock) {
       // Fails when the source has no signal ("Local oscillator did not achieve lock", 3009): the stream still has to start, on the old source
-      auto const select = [&](std::string const &source) { return vendor_api->CONFIG_SetFrequencyReferenceSource(reference_source(source)); };
-      if(auto const status = select(clock); status != noError) {
-        SoapySDR::log(SOAPY_SDR_WARNING, std::format("RSA: clock source {} failed: {} ({}), back to {}", clock,
-                                                     vendor_api->DEVICE_GetErrorString(status), static_cast<int>(status), applied_clock));
-        clock = applied_clock;
-        check(select(clock), "CONFIG_SetFrequencyReferenceSource");
+      auto const select = [&](ClockSource source) { return vendor_api->CONFIG_SetFrequencyReferenceSource(vendor_source(source)); };
+      if(auto const status = select(settings.clock); status != noError) {
+        SoapySDR::log(SOAPY_SDR_WARNING,
+                      std::format("RSA: clock source {} failed: {} ({}), back to {}", name_of(clock_names, settings.clock),
+                                  vendor_api->DEVICE_GetErrorString(status), static_cast<int>(status), name_of(clock_names, applied.clock)));
+        settings.clock = applied.clock;
+        check(select(settings.clock), "CONFIG_SetFrequencyReferenceSource");
       }
-      applied_clock = clock;
+      applied.clock = settings.clock;
     }
-    check(vendor_api->IQSTREAM_SetAcqBandwidth(rate_sps * bandwidth_per_rate), "IQSTREAM_SetAcqBandwidth");
+    check(vendor_api->IQSTREAM_SetAcqBandwidth(settings.rate_sps * bandwidth_per_rate), "IQSTREAM_SetAcqBandwidth");
     double bandwidth = 0;
     double rate = 0;
     check(vendor_api->IQSTREAM_GetAcqParameters(&bandwidth, &rate), "IQSTREAM_GetAcqParameters");
-    if(std::abs(rate - rate_sps) > 1.0) {
-      throw std::runtime_error(std::format("RSA runs the stream at {} S/s, not the {} S/s asked", rate, rate_sps));
+    if(std::abs(rate - settings.rate_sps) > 1.0) {
+      throw std::runtime_error(std::format("RSA runs the stream at {} S/s, not the {} S/s asked", rate, settings.rate_sps));
     }
     check(vendor_api->IQSTREAM_SetOutputConfiguration(IQSOD_CLIENT, IQSODT_INT16), "IQSTREAM_SetOutputConfiguration");
     // The smallest block the API allows: GetIQData returns only whole blocks, and a large one arrives in bursts that break host audio
     // at low rates (doc/rsa507a.md: block sizes by rate)
     check(vendor_api->IQSTREAM_SetIQDataBufferSize(1), "IQSTREAM_SetIQDataBufferSize"); // in IQ pairs
+    int buffer_pairs = 0;
     check(vendor_api->IQSTREAM_GetIQDataBufferSize(&buffer_pairs), "IQSTREAM_GetIQDataBufferSize");
     if(buffer_pairs <= 0) {
       throw std::runtime_error(std::format("RSA IQSTREAM_GetIQDataBufferSize returned {} pairs", buffer_pairs));
     }
-    raw.assign(2 * static_cast<size_t>(buffer_pairs), 0);
+    block.buffer.assign(2 * static_cast<size_t>(buffer_pairs), 0);
+    block.unread = {};
+    block.pairs = 0;
+    block.overflow = false;
     vendor_api->IQSTREAM_ClearAcqStatus();
     check(vendor_api->DEVICE_Run(), "DEVICE_Run");
     check(vendor_api->IQSTREAM_Start(), "IQSTREAM_Start");
@@ -476,57 +591,57 @@ void RsaDevice::start() {
     stop();
     throw;
   }
-  streaming = true;
-  applied = true;
-  overrange_reported = false;
-  overflow = false;
-  active_reference_dbm = reference_dbm;
+  stream.running = true;
+  applied.reference_dbm = settings.reference_dbm;
+  logged_once.overrange = false;
 }
 
 // The tracking generator needs no stopped device and no restart (measured: enable and level change while the IQ stream runs, and they
 // survive DEVICE_Stop/Run). The level can only be set while it is enabled, so it follows the enable. A failure is logged.
 void RsaDevice::apply_tg() {
-  if(!tg_installed) {
+  if(!is_tg_installed()) {
     return;
   }
-  warn_failed(vendor_api->TRKGEN_SetEnable(tg_on()), "TRKGEN_SetEnable");
-  if(tg_on()) {
-    warn_failed(vendor_api->TRKGEN_SetOutputLevel(tg_level_dbm), "TRKGEN_SetOutputLevel");
+  warn_failed(vendor_api->TRKGEN_SetEnable(is_tg_on()), "TRKGEN_SetEnable");
+  if(is_tg_on()) {
+    warn_failed(vendor_api->TRKGEN_SetOutputLevel(settings.tg_level_dbm), "TRKGEN_SetOutputLevel");
   }
 }
 
 // Optional hardware: a failure is logged, the stream still starts (the antenna bias stays off unless asked for)
 void RsaDevice::apply_gnss() {
-  if(!gnss_installed) {
-    if((gnss_antenna_power || gnss_time) && !std::exchange(gnss_missing_logged, true)) {
+  bool const gnss_time = settings.time == TimeSource::gnss;
+  if(!is_gnss_installed()) {
+    if((settings.gnss_antenna_power || gnss_time) && !std::exchange(logged_once.gnss_missing, true)) {
       SoapySDR::log(SOAPY_SDR_WARNING, "RSA: GNSS settings ignored: no GNSS hardware in this analyzer");
     }
     return;
   }
-  bool const wanted = gnss_antenna_power || gnss_time || clock == "gnss";
+  bool const wanted = settings.gnss_antenna_power || gnss_time || settings.clock == ClockSource::gnss;
   if(wanted) {
     warn_failed(vendor_api->GNSS_SetEnable(true), "GNSS_SetEnable");
-    warn_failed(vendor_api->GNSS_SetSatSystem(gnss_system_of(gnss_system)), "GNSS_SetSatSystem");
-    warn_failed(vendor_api->GNSS_SetAntennaPower(gnss_antenna_power), "GNSS_SetAntennaPower");
+    warn_failed(vendor_api->GNSS_SetSatSystem(vendor_system(settings.gnss_system)), "GNSS_SetSatSystem");
+    warn_failed(vendor_api->GNSS_SetAntennaPower(settings.gnss_antenna_power), "GNSS_SetAntennaPower");
     warn_failed(vendor_api->CONFIG_SetEnableGnssTimeRefAlign(gnss_time), "CONFIG_SetEnableGnssTimeRefAlign");
-  } else if(applied_gnss) {
+  } else if(applied.gnss_on) {
     warn_failed(vendor_api->CONFIG_SetEnableGnssTimeRefAlign(false), "CONFIG_SetEnableGnssTimeRefAlign");
     warn_failed(vendor_api->GNSS_SetAntennaPower(false), "GNSS_SetAntennaPower");
     warn_failed(vendor_api->GNSS_SetEnable(false), "GNSS_SetEnable");
   }
-  applied_gnss = wanted;
+  applied.gnss_on = wanted;
 }
 
 void RsaDevice::apply_if_streaming() {
-  if(!streaming) {
+  if(!rx.has_value() || !rx->running) {
     return;
   }
+  RxStream &stream = *rx; // stop() keeps it open
   auto const begin = std::chrono::steady_clock::now();
   stop();
   // The callers (setters, readStream through the AGC) are called by hosts that do not catch. A failed restart (a USB fault, an unplug)
   // leaves the stream stopped: readStream returns SOAPY_SDR_STREAM_ERROR and the host can activate it again.
   try {
-    start();
+    start(stream);
   } catch(std::exception const &error) {
     SoapySDR::log(SOAPY_SDR_ERROR, std::format("RSA: restart failed, stream stopped: {}", error.what()));
     return;
@@ -544,17 +659,17 @@ std::vector<std::string> RsaDevice::getStreamFormats(int direction, size_t chann
   return {SOAPY_SDR_CS16, SOAPY_SDR_CF32};
 }
 
-// fullScale is the int16 value of a signal at the reference level (|x| = 1 in CF32); 32768 until a block told the scale factor
-std::string RsaDevice::getNativeStreamFormat(int direction, size_t channel, double &fullScale) const {
+// full_scale is the int16 value of a signal at the reference level (|x| = 1 in CF32); 32768 until a block told the scale factor
+std::string RsaDevice::getNativeStreamFormat(int direction, size_t channel, double &full_scale) const {
   std::ignore = channel;
   if(direction != SOAPY_SDR_RX) {
-    fullScale = 1.0;
+    full_scale = 1.0;
     return SOAPY_SDR_CF32;
   }
   std::scoped_lock const lock(mutex);
-  fullScale = 32768;
-  if(scale > 0) {
-    fullScale = reference_volts(active_reference_dbm) / scale;
+  full_scale = 32768;
+  if(block.scale > 0 && applied.reference_dbm.has_value()) {
+    full_scale = reference_volts(*applied.reference_dbm) / block.scale;
   }
   return SOAPY_SDR_CS16;
 }
@@ -565,7 +680,7 @@ SoapySDR::Stream *RsaDevice::setupStream(int direction, std::string const &forma
   if(direction != SOAPY_SDR_RX && direction != SOAPY_SDR_TX) {
     throw std::invalid_argument("RSA: direction must be RX or TX");
   }
-  if(channels.size() > 1 || (channels.size() == 1 && channels[0] != 0)) {
+  if(channels.size() > 1 || (channels.size() == 1 && channels.front() != 0)) {
     throw std::invalid_argument("RSA: one channel (0)");
   }
   if(format != SOAPY_SDR_CS16 && format != SOAPY_SDR_CF32) {
@@ -573,31 +688,30 @@ SoapySDR::Stream *RsaDevice::setupStream(int direction, std::string const &forma
   }
   std::scoped_lock const lock(mutex);
   if(direction == SOAPY_SDR_TX) {
-    if(!tg_available()) {
+    if(!is_tg_available()) {
       throw std::invalid_argument("RSA: no tracking generator in this analyzer, RX only");
     }
-    if(tx_open) {
+    if(tx.has_value()) {
       throw std::runtime_error("RSA: the TX stream is already open");
     }
-    tx_open = true;
+    tx.emplace();
     return tx_handle();
   }
-  if(stream_open) {
+  if(rx.has_value()) {
     throw std::runtime_error("RSA: the stream is already open");
   }
-  stream_open = true;
-  cf32 = format == SOAPY_SDR_CF32;
+  rx = RxStream{.format = format == SOAPY_SDR_CF32 ? SampleFormat::cf32 : SampleFormat::cs16};
   return rx_handle();
 }
 
 void RsaDevice::closeStream(SoapySDR::Stream *stream) {
   std::scoped_lock const lock(mutex);
-  if(stream == tx_handle() && tx_open) {
-    tx_open = false;
+  if(stream == tx_handle() && tx.has_value()) {
     set_tx_active(false);
-  } else if(stream == rx_handle() && stream_open) {
+    tx.reset();
+  } else if(stream == rx_handle() && rx.has_value()) {
     stop();
-    stream_open = false;
+    rx.reset();
   }
 }
 
@@ -606,72 +720,77 @@ size_t RsaDevice::getStreamMTU(SoapySDR::Stream *stream) const {
   return stream_mtu;
 }
 
-// The TX stream (tracking generator) on or off: the output follows tx_active or the setting tg_enable
+// The TX stream (tracking generator) on or off: the output follows it or the setting tg_enable
 void RsaDevice::set_tx_active(bool active) {
-  if(tx_active == active) {
+  if(!tx.has_value() || tx->active == active) {
     return;
   }
-  tx_active = active;
-  tx_next = std::chrono::steady_clock::now();
+  tx->active = active;
+  tx->next_write = std::chrono::steady_clock::now();
   apply_tg();
 }
 
-int RsaDevice::activateStream(SoapySDR::Stream *stream, int flags, long long timeNs, size_t numElems) {
-  std::ignore = timeNs;
-  std::ignore = numElems;
+int RsaDevice::activateStream(SoapySDR::Stream *stream, int flags, long long time_ns, size_t elements) {
+  std::ignore = time_ns;
+  std::ignore = elements;
   if(flags != 0) {
     return SOAPY_SDR_NOT_SUPPORTED; // no timed start, no burst
   }
   std::scoped_lock const lock(mutex);
-  if(stream == tx_handle() && tx_open) {
+  if(stream == tx_handle() && tx.has_value()) {
     set_tx_active(true);
     return 0;
   }
-  if(stream != rx_handle() || !stream_open) {
+  if(stream != rx_handle() || !rx.has_value()) {
     return SOAPY_SDR_STREAM_ERROR;
   }
-  if(!streaming) {
-    start();
+  if(!rx->running) {
+    start(*rx);
   }
   return 0;
 }
 
-int RsaDevice::deactivateStream(SoapySDR::Stream *stream, int flags, long long timeNs) {
-  std::ignore = timeNs;
+int RsaDevice::deactivateStream(SoapySDR::Stream *stream, int flags, long long time_ns) {
+  std::ignore = time_ns;
   if(flags != 0) {
     return SOAPY_SDR_NOT_SUPPORTED;
   }
   std::scoped_lock const lock(mutex);
-  if(stream == tx_handle() && tx_open) {
+  if(stream == tx_handle() && tx.has_value()) {
     set_tx_active(false);
     return 0;
   }
-  if(stream != rx_handle() || !stream_open) {
+  if(stream != rx_handle() || !rx.has_value()) {
     return SOAPY_SDR_STREAM_ERROR;
   }
   stop();
   return 0;
 }
 
+uint64_t RsaDevice::tick_rate_hz() const { return link.has_value() ? link->tick_rate_hz : default_tick_rate_hz; }
+
 // Exact in integers: the remainder term stays under tick_rate_hz * 1e9, and the whole fits 64 bits for 584 years of ticks
 long long RsaDevice::ticks_to_ns(uint64_t ticks) const {
   constexpr uint64_t ns_per_s = 1'000'000'000;
-  uint64_t const nanoseconds = (ticks / tick_rate_hz * ns_per_s) + (ticks % tick_rate_hz * ns_per_s / tick_rate_hz);
+  uint64_t const rate = tick_rate_hz();
+  uint64_t const nanoseconds = (ticks / rate * ns_per_s) + (ticks % rate * ns_per_s / rate);
   return static_cast<long long>(nanoseconds);
 }
 
 // Timestamp of the next unread pair: block timestamp (112 MHz ticks) plus the pairs already handed out
 long long RsaDevice::block_time_ns() const {
-  auto const pair_ticks = std::llround(static_cast<double>(raw_pos) * static_cast<double>(tick_rate_hz) / rate_sps);
-  return ticks_to_ns(block_ticks + static_cast<uint64_t>(pair_ticks));
+  size_t const read_pairs = block.pairs - (block.unread.size() / 2);
+  auto const pair_ticks = std::llround(static_cast<double>(read_pairs) * static_cast<double>(tick_rate_hz()) / settings.rate_sps);
+  return ticks_to_ns(block.timestamp_ticks + static_cast<uint64_t>(pair_ticks));
 }
 
 // GetIQData does not block: it returns 0 pairs when nothing is ready. An AGC step restarts the stream and drops the block. False on an
 // error (logged).
 bool RsaDevice::fetch_block() {
-  int length = buffer_pairs;
+  size_t const capacity_pairs = block.buffer.size() / 2;
+  int length = static_cast<int>(capacity_pairs);
   IQSTRMIQINFO info{};
-  if(auto const status = vendor_api->IQSTREAM_GetIQData(raw.data(), &length, &info); status != noError) {
+  if(auto const status = vendor_api->IQSTREAM_GetIQData(block.buffer.data(), &length, &info); status != noError) {
     SoapySDR::log(SOAPY_SDR_ERROR,
                   std::format("RSA IQSTREAM_GetIQData failed: {} ({})", vendor_api->DEVICE_GetErrorString(status), static_cast<int>(status)));
     return false;
@@ -679,56 +798,55 @@ bool RsaDevice::fetch_block() {
   if(length <= 0) {
     return true;
   }
-  raw_len = std::min(static_cast<size_t>(length), static_cast<size_t>(buffer_pairs)); // never past raw
-  raw_pos = 0;
-  scale = info.scaleFactor;
-  block_ticks = info.timestamp;
+  block.pairs = std::min(static_cast<size_t>(length), capacity_pairs); // never past the buffer
+  block.unread = std::span<int16_t const>(block.buffer).first(2 * block.pairs);
+  block.scale = info.scaleFactor;
+  block.timestamp_ticks = info.timestamp;
   // Non-sticky status bits describe this block only: a transfer discontinuity or a buffer overflow lost samples before it
   auto const status_bits = info.acqStatus >> IQSTRM_STATUS_NONSTICKY_SHIFT;
-  overrange = (status_bits & IQSTRM_STATUS_OVERRANGE) != 0;
+  block.overrange = (status_bits & IQSTRM_STATUS_OVERRANGE) != 0;
   // NOLINTNEXTLINE(hicpp-signed-bitwise): the vendor flags are int constants
-  overflow = (status_bits & (IQSTRM_STATUS_XFER_DISCONTINUITY | IQSTRM_STATUS_IBUFFOVFLOW | IQSTRM_STATUS_OBUFFOVFLOW)) != 0;
-  if(overrange && !std::exchange(overrange_reported, true)) {
+  block.overflow = (status_bits & (IQSTRM_STATUS_XFER_DISCONTINUITY | IQSTRM_STATUS_IBUFFOVFLOW | IQSTRM_STATUS_OBUFFOVFLOW)) != 0;
+  if(block.overrange && !std::exchange(logged_once.overrange, true)) {
     SoapySDR::log(SOAPY_SDR_WARNING, "RSA: ADC over range (raise the reference level: lower the gain)");
   }
-  if(agc) {
-    agc_update();
+  if(agc.has_value()) {
+    agc_update(*agc);
   }
   return true;
 }
 
-int RsaDevice::readStream(SoapySDR::Stream *stream, void *const *buffs, size_t numElems, int &flags, long long &timeNs, long timeoutUs) {
-  auto const deadline = std::chrono::steady_clock::now() + std::chrono::microseconds(timeoutUs);
+int RsaDevice::readStream(SoapySDR::Stream *stream, void *const *buffers, size_t elements, int &flags, long long &time_ns, long timeout_us) {
+  auto const deadline = std::chrono::steady_clock::now() + std::chrono::microseconds(timeout_us);
   flags = 0;
   while(true) {
     {
       std::scoped_lock const lock(mutex);
-      if(stream != rx_handle() || !streaming) {
+      if(stream != rx_handle() || !rx.has_value() || !rx->running) {
         return SOAPY_SDR_STREAM_ERROR;
       }
-      if(raw_pos == raw_len && !fetch_block()) {
+      RxStream const &open = *rx; // stays open while the lock is held (a restart keeps it)
+      if(block.unread.empty() && !fetch_block()) {
         return SOAPY_SDR_STREAM_ERROR;
       }
-      if(raw_pos < raw_len) {
+      if(!block.unread.empty()) {
         flags = SOAPY_SDR_HAS_TIME;
-        timeNs = block_time_ns();
-        if(overflow) { // reported once, ahead of the block that follows the gap; the block is handed out by the next call
-          overflow = false;
+        time_ns = block_time_ns();
+        if(block.overflow) { // reported once, ahead of the block that follows the gap; the block is handed out by the next call
+          block.overflow = false;
           return SOAPY_SDR_OVERFLOW;
         }
-        auto const count = std::min(numElems, raw_len - raw_pos);
-        auto const *pairs = raw.data() + (2 * raw_pos);
-        if(cf32) {
+        size_t const count = std::min(elements, block.unread.size() / 2);
+        auto const values = block.unread.first(2 * count);
+        if(open.format == SampleFormat::cf32) {
           // |x| = 1 is the reference level: volts into 50 ohm of the sample over the volts of the reference level
-          auto const factor = static_cast<float>(scale / reference_volts(active_reference_dbm));
-          auto *out = static_cast<float *>(buffs[0]);
-          for(size_t i = 0; i < 2 * count; ++i) {
-            out[i] = static_cast<float>(pairs[i]) * factor;
-          }
+          auto const factor = static_cast<float>(block.scale / reference_volts(applied.reference_dbm.value_or(settings.reference_dbm)));
+          std::span<float> const out(static_cast<float *>(*buffers), values.size());
+          std::ranges::transform(values, out.begin(), [factor](int16_t value) { return static_cast<float>(value) * factor; });
         } else {
-          std::memcpy(buffs[0], pairs, 2 * count * sizeof(int16_t));
+          std::ranges::copy(values, static_cast<int16_t *>(*buffers));
         }
-        raw_pos += count;
+        block.unread = block.unread.subspan(values.size());
         return static_cast<int>(count);
       }
     }
@@ -741,28 +859,28 @@ int RsaDevice::readStream(SoapySDR::Stream *stream, void *const *buffs, size_t n
 
 // The samples are discarded: the tracking generator is a CW at the centre frequency. The call is paced to the sample rate so a host that
 // writes as fast as it can does not spin.
-int RsaDevice::writeStream(SoapySDR::Stream *stream, void const *const *buffs, size_t numElems, int &flags, long long timeNs, long timeoutUs) {
-  std::ignore = buffs;
-  std::ignore = timeNs;
-  std::ignore = timeoutUs;
+int RsaDevice::writeStream(SoapySDR::Stream *stream, void const *const *buffers, size_t elements, int &flags, long long time_ns, long timeout_us) {
+  std::ignore = buffers;
+  std::ignore = time_ns;
+  std::ignore = timeout_us;
   flags = 0;
   if(stream != tx_handle()) {
     return SOAPY_SDR_STREAM_ERROR;
   }
-  numElems = std::min(numElems, stream_mtu); // the return value is an int
+  elements = std::min(elements, stream_mtu); // the return value is an int
   std::chrono::steady_clock::time_point until;
   {
     std::scoped_lock const lock(mutex);
-    if(!tx_active) {
+    if(!tx.has_value() || !tx->active) {
       return SOAPY_SDR_STREAM_ERROR;
     }
     auto const now = std::chrono::steady_clock::now();
-    tx_next = std::max(tx_next, now - std::chrono::milliseconds(20)); // after a pause do not catch up in a burst
-    tx_next += std::chrono::nanoseconds(static_cast<long long>(static_cast<double>(numElems) * 1e9 / tx_rate_sps));
-    until = tx_next;
+    tx->next_write = std::max(tx->next_write, now - std::chrono::milliseconds(20)); // after a pause do not catch up in a burst
+    tx->next_write += std::chrono::nanoseconds(static_cast<long long>(static_cast<double>(elements) * 1e9 / settings.tx_rate_sps));
+    until = tx->next_write;
   }
   std::this_thread::sleep_until(until);
-  return static_cast<int>(numElems);
+  return static_cast<int>(elements);
 }
 
 // Antenna, gain, frequency, rate
@@ -773,7 +891,12 @@ std::vector<std::string> RsaDevice::listAntennas(int direction, size_t channel) 
     return {"RF"};
   }
   std::scoped_lock const lock(mutex);
-  return tg_available() ? std::vector<std::string>{"TG"} : std::vector<std::string>{};
+  return is_tg_available() ? std::vector<std::string>{"TG"} : std::vector<std::string>{};
+}
+
+std::string RsaDevice::getAntenna(int direction, size_t channel) const {
+  std::ignore = channel;
+  return direction == SOAPY_SDR_RX ? "RF" : "TG";
 }
 
 void RsaDevice::setAntenna(int direction, size_t channel, std::string const &name) {
@@ -790,7 +913,7 @@ std::vector<std::string> RsaDevice::listGains(int direction, size_t channel) con
   std::ignore = channel;
   if(direction != SOAPY_SDR_RX) {
     std::scoped_lock const lock(mutex);
-    return tg_available() ? std::vector<std::string>{std::string(gain_tg)} : std::vector<std::string>{};
+    return is_tg_available() ? std::vector<std::string>{std::string(gain_tg)} : std::vector<std::string>{};
   }
   return {std::string(gain_ref), std::string(gain_att)};
 }
@@ -804,30 +927,29 @@ void RsaDevice::setGain(int direction, size_t channel, std::string const &name, 
   std::scoped_lock const lock(mutex);
   bool changed = false;
   if(direction != SOAPY_SDR_RX) {
-    if(!tg_available() || name != gain_tg) {
+    if(!is_tg_available() || name != gain_tg) {
       SoapySDR::log(SOAPY_SDR_WARNING, std::format("RSA: no TX gain element {}, ignored", name));
       return;
     }
-    double const level = std::clamp(value, tg_min_level_dbm, tg_max_level_dbm);
-    tg_level_dbm = level;
+    settings.tg_level_dbm = std::clamp(value, tg_min_level_dbm, tg_max_level_dbm);
     apply_tg(); // no restart of the receiver
-  } else if(agc) {
+  } else if(agc.has_value()) {
     // The AGC owns the gains. SDR++ does not grey the sliders out, so a moved slider must not fight it; SDR++ sets every element again
     // right after the AGC is turned off.
-    if(!std::exchange(agc_gain_ignored_logged, true)) {
+    if(!std::exchange(agc->set_gain_logged, true)) {
       SoapySDR::log(SOAPY_SDR_INFO, "RSA: gain mode is automatic (AGC), setGain ignored until it is turned off");
     }
     return;
   } else if(name == gain_ref) {
     double const reference = max_reference_dbm - std::clamp(value, 0.0, max_reference_dbm - min_reference_dbm);
-    changed = reference != reference_dbm;
-    reference_dbm = reference;
+    changed = reference != settings.reference_dbm;
+    settings.reference_dbm = reference;
   } else if(name == gain_att) {
     // Kept in any case, so that turning att_auto off applies the slider's value; applied only with att_auto off
     double const attenuation = std::round(std::clamp(-value, 0.0, max_attenuator_db)); // the gain is -attenuation
-    changed = attenuation != attenuation_db && !attenuation_auto;
-    attenuation_db = attenuation;
-    if(attenuation_auto && !std::exchange(att_ignored_logged, true)) {
+    changed = attenuation != settings.attenuation_db && !settings.attenuation_auto;
+    settings.attenuation_db = attenuation;
+    if(settings.attenuation_auto && !std::exchange(logged_once.attenuator_kept, true)) {
       SoapySDR::log(SOAPY_SDR_INFO, "RSA: auto attenuation is on (setting att_auto), ATT is kept and applied when it is turned off");
     }
   } else {
@@ -843,20 +965,29 @@ double RsaDevice::getGain(int direction, size_t channel, std::string const &name
   std::ignore = channel;
   std::scoped_lock const lock(mutex);
   if(direction != SOAPY_SDR_RX) {
-    return tg_level_dbm;
+    return settings.tg_level_dbm;
   }
   if(name == gain_att) {
-    double value = attenuation_auto ? 0 : -attenuation_db;
-    if(applied) {
-      vendor_api->CONFIG_GetRFAttenuator(
-          &value); // negative dB in the API as in the element (measured: auto attenuation reads -13 at -30 dBm reference level, -51 at +10 dBm)
+    double value = settings.attenuation_auto ? 0 : -settings.attenuation_db;
+    if(applied.reference_dbm.has_value()) {
+      // negative dB in the API as in the element (measured: auto attenuation reads -13 at -30 dBm reference level, -51 at +10 dBm)
+      vendor_api->CONFIG_GetRFAttenuator(&value);
     }
     return value == 0 ? 0.0 : value; // no -0
   }
   if(name != gain_ref) {
     SoapySDR::log(SOAPY_SDR_WARNING, std::format("RSA: no gain element {}", name));
   }
-  return max_reference_dbm - reference_dbm;
+  return max_reference_dbm - settings.reference_dbm;
+}
+
+// The overall gain is REF (RX) or TG (TX); the base class would distribute it over the elements
+void RsaDevice::setGain(int direction, size_t channel, double value) { setGain(direction, channel, direction == SOAPY_SDR_RX ? "REF" : "TG", value); }
+
+double RsaDevice::getGain(int direction, size_t channel) const { return getGain(direction, channel, direction == SOAPY_SDR_RX ? "REF" : "TG"); }
+
+SoapySDR::Range RsaDevice::getGainRange(int direction, size_t channel) const {
+  return getGainRange(direction, channel, direction == SOAPY_SDR_RX ? "REF" : "TG");
 }
 
 bool RsaDevice::hasGainMode(int direction, size_t channel) const {
@@ -870,42 +1001,45 @@ void RsaDevice::setGainMode(int direction, size_t channel, bool automatic) {
     return;
   }
   std::scoped_lock const lock(mutex);
-  agc = automatic;
-  agc_gain_ignored_logged = false;
-  agc_peak_dbfs = agc_no_peak_dbfs;
-  agc_seconds = 0;
+  if(automatic) {
+    agc = Agc{.peak_dbfs = agc_no_peak_dbfs};
+  } else {
+    agc.reset();
+  }
 }
 
 bool RsaDevice::getGainMode(int direction, size_t channel) const {
   std::ignore = channel;
   std::scoped_lock const lock(mutex);
-  return direction == SOAPY_SDR_RX && agc;
+  return direction == SOAPY_SDR_RX && agc.has_value();
 }
 
-void RsaDevice::agc_update() {
+void RsaDevice::agc_update(Agc &state) {
   int16_t peak = 0;
-  for(auto const sample : std::span(raw).first(2 * raw_len)) {
+  for(auto const sample : std::span<int16_t const>(block.buffer).first(2 * block.pairs)) {
     peak = std::max<int16_t>(peak, static_cast<int16_t>(std::min(std::abs(static_cast<int>(sample)), 32767)));
   }
-  double const peak_dbfs = 20.0 * std::log10(std::max(static_cast<double>(peak) * scale, 1e-12) / reference_volts(active_reference_dbm));
-  agc_peak_dbfs = std::max(agc_peak_dbfs, peak_dbfs);
-  agc_seconds += static_cast<double>(raw_len) / rate_sps;
-  double reference = reference_dbm;
-  if(overrange || peak_dbfs > -1.0) {
-    reference = std::min(reference_dbm + 10.0, max_reference_dbm);
-  } else if(agc_seconds >= agc_release_seconds) {
-    if(agc_peak_dbfs < agc_release_dbfs) { // one step that puts the peak of the window at the target
-      double const step = std::clamp(std::floor(agc_target_dbfs - agc_peak_dbfs), 3.0, 30.0);
-      reference = std::max(reference_dbm - step, agc_min_reference_dbm);
+  double const reference_v = reference_volts(applied.reference_dbm.value_or(settings.reference_dbm));
+  double const peak_dbfs = 20.0 * std::log10(std::max(static_cast<double>(peak) * block.scale, 1e-12) / reference_v);
+  state.peak_dbfs = std::max(state.peak_dbfs, peak_dbfs);
+  state.window += std::chrono::duration<double>(static_cast<double>(block.pairs) / settings.rate_sps);
+  double reference = settings.reference_dbm;
+  if(block.overrange || peak_dbfs > -1.0) {
+    reference = std::min(settings.reference_dbm + 10.0, max_reference_dbm);
+  } else if(state.window >= agc_release) {
+    if(state.peak_dbfs < agc_release_dbfs) { // one step that puts the peak of the window at the target
+      double const step = std::clamp(std::floor(agc_target_dbfs - state.peak_dbfs), 3.0, 30.0);
+      reference = std::max(settings.reference_dbm - step, agc_min_reference_dbm);
     }
-    agc_peak_dbfs = agc_no_peak_dbfs;
-    agc_seconds = 0;
+    state.peak_dbfs = agc_no_peak_dbfs;
+    state.window = {};
   }
-  if(reference != reference_dbm) {
-    SoapySDR::log(SOAPY_SDR_DEBUG, std::format("RSA AGC: peak {:.1f} dBFS, reference level {} -> {} dBm", peak_dbfs, reference_dbm, reference));
-    reference_dbm = reference;
-    agc_peak_dbfs = agc_no_peak_dbfs;
-    agc_seconds = 0;
+  if(reference != settings.reference_dbm) {
+    SoapySDR::log(SOAPY_SDR_DEBUG,
+                  std::format("RSA AGC: peak {:.1f} dBFS, reference level {} -> {} dBm", peak_dbfs, settings.reference_dbm, reference));
+    settings.reference_dbm = reference;
+    state.peak_dbfs = agc_no_peak_dbfs;
+    state.window = {};
     apply_if_streaming();
   }
 }
@@ -949,8 +1083,8 @@ void RsaDevice::setFrequency(int direction, size_t channel, std::string const &n
                   std::format("RSA: the tracking generator follows the centre frequency: TX {} Hz sets the RX centre frequency too", frequency));
   }
   std::scoped_lock const lock(mutex);
-  if(frequency != center_hz) {
-    center_hz = frequency;
+  if(frequency != settings.center_hz) {
+    settings.center_hz = frequency;
     apply_if_streaming();
   }
 }
@@ -960,7 +1094,7 @@ double RsaDevice::getFrequency(int direction, size_t channel, std::string const 
   std::ignore = channel;
   std::ignore = name;
   std::scoped_lock const lock(mutex);
-  return center_hz;
+  return settings.center_hz;
 }
 
 SoapySDR::RangeList RsaDevice::getFrequencyRange(int direction, size_t channel, std::string const &name) const {
@@ -994,9 +1128,9 @@ void RsaDevice::setSampleRate(int direction, size_t channel, double rate) {
   }
   std::scoped_lock const lock(mutex);
   if(direction != SOAPY_SDR_RX) { // TX: only the pacing of writeStream
-    tx_rate_sps = nearest;
-  } else if(nearest != rate_sps) {
-    rate_sps = nearest;
+    settings.tx_rate_sps = nearest;
+  } else if(nearest != settings.rate_sps) {
+    settings.rate_sps = nearest;
     apply_if_streaming();
   }
 }
@@ -1004,7 +1138,7 @@ void RsaDevice::setSampleRate(int direction, size_t channel, double rate) {
 double RsaDevice::getSampleRate(int direction, size_t channel) const {
   std::ignore = channel;
   std::scoped_lock const lock(mutex);
-  return direction == SOAPY_SDR_RX ? rate_sps : tx_rate_sps;
+  return direction == SOAPY_SDR_RX ? settings.rate_sps : settings.tx_rate_sps;
 }
 
 // The API ties the bandwidth to the rate (5/7 of it, pairs of 56e6/2^N): no bandwidth of its own. An empty list tells clients there is
@@ -1027,7 +1161,7 @@ double RsaDevice::getBandwidth(int direction, size_t channel) const {
   std::ignore = direction;
   std::ignore = channel;
   std::scoped_lock const lock(mutex);
-  return rate_sps * bandwidth_per_rate;
+  return settings.rate_sps * bandwidth_per_rate;
 }
 
 // Settings
@@ -1065,12 +1199,12 @@ SoapySDR::ArgInfoList RsaDevice::getSettingInfo() const {
   power_info.type = SoapySDR::ArgInfo::BOOL;
   SoapySDR::ArgInfo system_info;
   system_info.key = "gnss_system";
-  system_info.value = "gps+glonass";
+  system_info.value = name_of(gnss_system_names, GnssSystem::gps_glonass);
   system_info.name = "GNSS system";
   system_info.description = "satellite systems of the receiver (needs the GNSS option)";
   system_info.type = SoapySDR::ArgInfo::STRING;
-  for(auto const &entry : gnss_systems) {
-    system_info.options.emplace_back(entry.first);
+  for(auto const &[name, system] : gnss_system_names) {
+    system_info.options.emplace_back(name);
   }
   list.push_back(power_info);
   list.push_back(system_info);
@@ -1084,23 +1218,25 @@ void RsaDevice::writeSetting(std::string const &key, std::string const &value) {
     return;
   }
   std::scoped_lock const lock(mutex);
-  if(auto const flag = parse_bool(value, key == "preamp"); key == "preamp" && flag.has_value()) {
-    preamp = *flag;
+  auto const flag = parse_bool(value, key == "preamp");
+  auto const system = from_name(gnss_system_names, value);
+  if(key == "preamp" && flag.has_value()) {
+    settings.preamp = *flag;
   } else if(key == "att_auto" && flag.has_value()) {
-    attenuation_auto = *flag;
-    att_ignored_logged = false;
+    settings.attenuation_auto = *flag;
+    logged_once.attenuator_kept = false;
   } else if(key == "tg_enable" && flag.has_value()) {
-    if(!tg_available()) {
+    if(!is_tg_available()) {
       SoapySDR::log(SOAPY_SDR_WARNING, "RSA: setting tg_enable ignored: no tracking generator in this analyzer");
       return;
     }
-    tg_enable = *flag;
+    settings.tg_enable = *flag;
     apply_tg(); // no restart of the receiver
     return;
   } else if(key == "gnss_antenna_power" && (value == "true" || value == "false")) {
-    gnss_antenna_power = value == "true";
-  } else if(key == "gnss_system" && std::ranges::contains(gnss_systems, value, &std::pair<std::string_view, GNSS_SATSYS>::first)) {
-    gnss_system = value;
+    settings.gnss_antenna_power = value == "true";
+  } else if(key == "gnss_system" && system.has_value()) {
+    settings.gnss_system = *system;
   } else {
     SoapySDR::log(SOAPY_SDR_WARNING, std::format("RSA: setting {}={} not supported, ignored", key, value));
     return;
@@ -1114,19 +1250,19 @@ std::string RsaDevice::readSetting(std::string const &key) const {
   }
   std::scoped_lock const lock(mutex);
   if(key == "preamp") {
-    return preamp ? "true" : "false";
+    return settings.preamp ? "true" : "false";
   }
   if(key == "att_auto") {
-    return attenuation_auto ? "true" : "false";
+    return settings.attenuation_auto ? "true" : "false";
   }
   if(key == "tg_enable") {
-    return tg_enable ? "true" : "false";
+    return settings.tg_enable ? "true" : "false";
   }
   if(key == "gnss_antenna_power") {
-    return gnss_antenna_power ? "true" : "false";
+    return settings.gnss_antenna_power ? "true" : "false";
   }
   if(key == "gnss_system") {
-    return gnss_system;
+    return name_of(gnss_system_names, settings.gnss_system);
   }
   SoapySDR::log(SOAPY_SDR_WARNING, std::format("RSA: no setting {}", key));
   return "";
@@ -1134,73 +1270,73 @@ std::string RsaDevice::readSetting(std::string const &key) const {
 
 // Clock source
 
-// gnss is listed once the connection told the unit has the hardware
-std::vector<std::string> RsaDevice::clock_sources() const {
-  std::vector<std::string> sources{"internal", "external"}; // external: the 10 MHz input
-  if(connected && gnss_installed) {
-    sources.emplace_back("gnss");
+// gnss is offered once the connection told the unit has the hardware
+std::vector<ClockSource> RsaDevice::clock_sources() const {
+  std::vector<ClockSource> sources{ClockSource::internal, ClockSource::external};
+  if(is_gnss_installed()) {
+    sources.push_back(ClockSource::gnss);
   }
   return sources;
 }
 
 std::vector<std::string> RsaDevice::listClockSources() const {
   std::scoped_lock const lock(mutex);
-  return clock_sources();
+  return names_of(clock_names, clock_sources());
 }
 
 void RsaDevice::setClockSource(std::string const &source) {
   std::scoped_lock const lock(mutex);
-  if(source == "gnss") { // the only name that needs the hardware to be told valid
-    try_connect();       // a failure is logged and the name is then not offered
+  if(source == "gnss") {         // the only name that needs the hardware to be told valid
+    std::ignore = try_connect(); // a failure is logged and the name is then not offered
   }
-  auto const sources = clock_sources();
-  if(std::ranges::find(sources, source) == sources.end()) {
+  auto const wanted = from_name(clock_names, source);
+  if(!wanted.has_value() || !std::ranges::contains(clock_sources(), *wanted)) {
     SoapySDR::log(SOAPY_SDR_WARNING, std::format("RSA: no clock source {}, ignored", source));
     return;
   }
-  if(source != clock) {
-    clock = source;
+  if(*wanted != settings.clock) {
+    settings.clock = *wanted;
     apply_if_streaming();
   }
 }
 
 std::string RsaDevice::getClockSource() const {
   std::scoped_lock const lock(mutex);
-  return clock;
+  return name_of(clock_names, settings.clock);
 }
 
 // Time source: the default is the free-running counter; gnss aligns the reference time to the GNSS 1PPS (GNSS hardware only)
-std::vector<std::string> RsaDevice::time_sources() const {
-  return connected && gnss_installed ? std::vector<std::string>{"internal", "gnss"} : std::vector<std::string>{};
+std::vector<TimeSource> RsaDevice::time_sources() const {
+  return is_gnss_installed() ? std::vector<TimeSource>{TimeSource::internal, TimeSource::gnss} : std::vector<TimeSource>{};
 }
 
 std::vector<std::string> RsaDevice::listTimeSources() const {
   std::scoped_lock const lock(mutex);
-  return time_sources();
+  return names_of(time_names, time_sources());
 }
 
 void RsaDevice::setTimeSource(std::string const &source) {
   std::scoped_lock const lock(mutex);
   if(source == "gnss") {
-    try_connect();
+    std::ignore = try_connect(); // a failure is logged and the name is then not offered
   }
-  auto const sources = time_sources();
-  if(std::ranges::find(sources, source) == sources.end()) {
+  auto const wanted = from_name(time_names, source);
+  if(!wanted.has_value() || !std::ranges::contains(time_sources(), *wanted)) {
     SoapySDR::log(SOAPY_SDR_WARNING, std::format("RSA: no time source {}, ignored", source));
     return;
   }
-  if((source == "gnss") != gnss_time) {
-    gnss_time = source == "gnss";
+  if(*wanted != settings.time) {
+    settings.time = *wanted;
     apply_if_streaming();
   }
 }
 
 std::string RsaDevice::getTimeSource() const {
   std::scoped_lock const lock(mutex);
-  return gnss_time ? "gnss" : "internal";
+  return name_of(time_names, settings.time);
 }
 
-// Hardware time: the 112 MHz timestamp counter in ns, the same clock as the timeNs of readStream. REFTIME_SetReferenceTime only maps the
+// Hardware time: the 112 MHz timestamp counter in ns, the same clock as the time_ns of readStream. REFTIME_SetReferenceTime only maps the
 // counter to wall time (it cannot set the counter), so there is no setHardwareTime.
 bool RsaDevice::hasHardwareTime(std::string const &what) const {
   std::ignore = what;
@@ -1331,10 +1467,10 @@ std::string RsaDevice::readSensor(std::string const &key) const {
     return flag(*vendor_api, "ALIGN_GetAlignmentNeeded", vendor_api->ALIGN_GetAlignmentNeeded);
   }
   if(key == "adc_overrange") {
-    return overrange ? "true" : "false";
+    return block.overrange ? "true" : "false";
   }
   if(key == "reference_level_dbm") {
-    return std::format("{}", reference_dbm);
+    return std::format("{}", settings.reference_dbm);
   }
   if(key == "ref_locked") {
     return ref_locked(*vendor_api);
@@ -1343,7 +1479,7 @@ std::string RsaDevice::readSensor(std::string const &key) const {
     return power_sensor(*vendor_api, key == "battery_percent");
   }
   if(key == "gnss_locked") {
-    return gnss_installed ? flag(*vendor_api, "GNSS_GetStatusRxLock", vendor_api->GNSS_GetStatusRxLock) : "error: no GNSS hardware";
+    return is_gnss_installed() ? flag(*vendor_api, "GNSS_GetStatusRxLock", vendor_api->GNSS_GetStatusRxLock) : "error: no GNSS hardware";
   }
   return "error: no sensor " + key;
 }

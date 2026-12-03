@@ -11,6 +11,7 @@
 #include <cstdlib>
 #include <memory>
 #include <thread>
+#include <tuple>
 
 #include <gtest/gtest.h>
 
@@ -176,7 +177,7 @@ TEST(RsaDevice, OneDeviceAndDisconnect) {
   {
     RsaDevice dev({});
     EXPECT_TRUE(!fake::state().connected); // lazy: nothing yet
-    dev.getHardwareTime();
+    std::ignore = dev.getHardwareTime();   // connects
     EXPECT_TRUE(fake::state().connected);
     bool threw = false;
     try {
@@ -439,7 +440,7 @@ TEST(RsaDevice, ClockSourceAndTime) {
   with_gnss.setClockSource("gnss");
   EXPECT_TRUE((with_gnss.listClockSources() == std::vector<std::string>{"internal", "external", "gnss"}));
   auto *s2 = with_gnss.setupStream(SOAPY_SDR_RX, SOAPY_SDR_CS16, {}, {});
-  with_gnss.activateStream(s2, 0, 0, 0);
+  EXPECT_TRUE(with_gnss.activateStream(s2, 0, 0, 0) == 0);
   EXPECT_TRUE(fake::state().ext_ref == 2);
   with_gnss.closeStream(s2);
 }
@@ -462,7 +463,7 @@ TEST(RsaDevice, GnssOptional) {
   EXPECT_TRUE((gnss.listTimeSources() == std::vector<std::string>{"internal", "gnss"}) && gnss.getTimeSource() == "internal");
   auto *stream = gnss.setupStream(SOAPY_SDR_RX, SOAPY_SDR_CS16, {}, {});
   fake::state().signal.assign(4096, std::complex<float>(0, 0));
-  gnss.activateStream(stream, 0, 0, 0);
+  EXPECT_TRUE(gnss.activateStream(stream, 0, 0, 0) == 0);
   EXPECT_TRUE(!fake::state().gnss_enabled); // nothing asked: the receiver stays off
   gnss.writeSetting("gnss_antenna_power", "true");
   gnss.writeSetting("gnss_system", "gps");
@@ -586,7 +587,7 @@ TEST(RsaDevice, KeepAlive) {
   {
     RsaDevice dev({});
     auto *stream = dev.setupStream(SOAPY_SDR_RX, SOAPY_SDR_CS16, {}, {});
-    dev.activateStream(stream, 0, 0, 0);
+    EXPECT_TRUE(dev.activateStream(stream, 0, 0, 0) == 0);
     EXPECT_TRUE(fake::snapshot().running);
     // gone with the stream still running: it stops at once
   }
@@ -594,9 +595,9 @@ TEST(RsaDevice, KeepAlive) {
   {
     RsaDevice dev({});
     EXPECT_TRUE(find_devices({}).size() == 1);
-    dev.getHardwareTime();
+    std::ignore = dev.getHardwareTime(); // connects
     auto *stream = dev.setupStream(SOAPY_SDR_RX, SOAPY_SDR_CS16, {}, {});
-    dev.activateStream(stream, 0, 0, 0);
+    EXPECT_TRUE(dev.activateStream(stream, 0, 0, 0) == 0);
     EXPECT_TRUE(fake::snapshot().running);
     dev.closeStream(stream);
   }
@@ -605,7 +606,7 @@ TEST(RsaDevice, KeepAlive) {
   EXPECT_TRUE(!fake::snapshot().connected && count(fake::snapshot().calls, "Disconnect") == 1);
   {
     RsaDevice dev({});
-    dev.getHardwareTime();
+    std::ignore = dev.getHardwareTime(); // connects
   }
   EXPECT_TRUE(count(fake::snapshot().calls, "Connect") == 2 && fake::snapshot().connected);
   // the idle time restarts with every release: still held 200 ms after the second release
