@@ -10,7 +10,7 @@ if (NOT SOAPY_RSA_MODULE)
   return()
 endif ()
 
-# The module: no link to libRSA_API (see doc/user_guide.md), only to SoapySDR
+# The module: no link to libRSA_API (see doc/development/architecture.md), only to SoapySDR
 soapy_sdr_module_util(
   TARGET
   rsaSupport

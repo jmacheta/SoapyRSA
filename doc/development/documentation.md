@@ -24,6 +24,10 @@ never verified kept in `doc/rsa507a.md`. Build and configure rules belong to `de
 reasons behind the code to `development/architecture.md`. `AGENTS.md` only maps tasks to documents, so a rule for agents
 goes into one of these documents and the table points to it.
 
+Markdown files, `AGENTS.md` included, are plain Markdown with `#` headings and never use triple-backtick fences: a
+snippet is indented by four spaces after a blank line, or written as an inline code span. Prose is wrapped at 120
+columns without breaking a code span, while table rows and indented code may run longer.
+
 ## Writing
 
 The reader is an engineer who wants to use or extend the driver, and the text should read like a colleague explaining it
@@ -33,9 +37,9 @@ as a checklist, and so does a list of bold terms followed by fragments.
 
 Write full sentences in the order a person would say them aloud, with the real actor as the subject: the module, the
 analyzer, the host or you. Join related ideas with a colon, "while", "so" or "which" instead of stringing short
-sentences that all open the same way, and vary their length. An explanation added at the end of a sentence goes after
-an em dash. Explain a mechanism concretely, with the call, the number and the consequence, and leave out what an
-engineer already knows, such as how SoapySDR finds plugins in general.
+sentences that all open the same way, and vary their length. An explanation added at the end of a sentence goes after an
+em dash. Explain a mechanism concretely, with the call, the number and the consequence, and leave out what an engineer
+already knows, such as how SoapySDR finds plugins in general.
 
 Never mention the document itself, write no summary at the end and no "Related" footer, and do not phrase anything
 relative to an earlier version of the code or the text. Tables are for reference listings (settings, sensors, presets,

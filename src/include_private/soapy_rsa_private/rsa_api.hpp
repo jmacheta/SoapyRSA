@@ -1,7 +1,7 @@
 #ifndef SOAPY_RSA_RSA_API_HPP
 #define SOAPY_RSA_RSA_API_HPP
 
-// The RSA API functions SoapyRSA uses, resolved at run time (doc/user_guide.md: why the library is not linked).
+// The RSA API functions SoapyRSA uses, resolved at run time (doc/development/architecture.md: why the library is not linked).
 
 #include <expected>
 #include <string>

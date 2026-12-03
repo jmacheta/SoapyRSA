@@ -1,4 +1,4 @@
-// RsaDevice against the fake RSA API (tests/fake_rsa): no hardware, no SDK. What the real library does differently is in doc/user_guide.md.
+// RsaDevice against the fake RSA API (tests/fake_rsa): no hardware, no SDK. What the real library does differently is in doc/rsa507a.md.
 #include <SoapySDR/Formats.hpp>
 #include <SoapySDR/Logger.hpp>
 
