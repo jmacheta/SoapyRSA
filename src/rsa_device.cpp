@@ -372,8 +372,11 @@ void RsaDevice::agc_update(bool overrange) {
   double reference = reference_dbm_;
   if(overrange || peak_dbfs > -1.0) {
     reference = std::min(reference_dbm_ + 10.0, kMaxReference_dbm);
-  } else if(agc_seconds_ >= 1.0) {
-    reference = agc_peak_dbfs_ < kAgcReleaseDbfs ? std::max(reference_dbm_ - 6.0, kAgcMinReference_dbm) : reference_dbm_;
+  } else if(agc_seconds_ >= kAgcReleaseSeconds) {
+    if(agc_peak_dbfs_ < kAgcReleaseDbfs) { // one step that puts the peak of the window at the target
+      double const step = std::clamp(std::floor(kAgcTargetDbfs - agc_peak_dbfs_), 3.0, 30.0);
+      reference = std::max(reference_dbm_ - step, kAgcMinReference_dbm);
+    }
     agc_peak_dbfs_ = -200;
     agc_seconds_ = 0;
   }

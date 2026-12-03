@@ -17,12 +17,15 @@ inline constexpr double kBandwidthPerRate = 5.0 / 7.0; // 40 MHz at 56 MS/s
 inline constexpr double kMaxReference_dbm = 30;
 inline constexpr double kMinReference_dbm = -130;
 inline constexpr double kPreampMaxReference_dbm = -10; // preamp "auto": on at this reference level and below
-// AGC: attack (+10 dB) at once when the block peak is over -1 dBFS or the ADC is over range; release (-6 dB) when the peak stayed under -16 dBFS
-// for 1 s. The gap (15 dB) holds the attack step plus a margin, so the two do not alternate; a wider one (-25 dBFS, tried) left the level at
-// -6 dBm on the bench, above the preamp threshold. Never under -50 dBm, where the noise floor with the preamp stops falling (measured -82.5
-// dBm/2 MHz at -30, -84 at -40 and -50).
+// AGC: attack (+10 dB) at once when the block peak is over -1 dBFS or the ADC is over range. Release when the peak stayed under -16 dBFS for
+// 0.25 s: one step (3..30 dB) that puts that peak at -10 dBFS, so the level settles in a few windows (6 dB per second was too slow on the
+// bench). Attack and release thresholds are 15 dB apart, more than the attack step, so the two do not alternate; a wider gap (-25 dBFS, tried)
+// left the level at -6 dBm, above the preamp threshold. A burst that a window misses is caught by the attack. Never under -50 dBm, where the
+// noise floor with the preamp stops falling (measured -82.5 dBm/2 MHz at -30, -84 at -40 and -50).
 inline constexpr double kAgcMinReference_dbm = -50;
 inline constexpr double kAgcReleaseDbfs = -16;
+inline constexpr double kAgcTargetDbfs = -10;
+inline constexpr double kAgcReleaseSeconds = 0.25;
 
 // {"driver": "rsa", "serial": ..., "type": ..., "label": ...} for each analyzer found; empty (logged once) when the library is not usable.
 SoapySDR::KwargsList find_devices(SoapySDR::Kwargs const &args);

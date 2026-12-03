@@ -210,7 +210,7 @@ static void test_agc_and_bandwidth() {
   fake::state().signal.assign(7700000, std::complex<float>(0.001F, 0.0F)); // -60 dBm
   dev->setGain(SOAPY_SDR_RX, 0, 60);
   read_all(7700000);
-  CHECK(fake::state().reference_dbm == -42); // -30 dBFS for 1 s: -6 dB; -24 dBFS for 1 s: -6 dB; 0.2 s left
+  CHECK(fake::state().reference_dbm == -50); // -30 dBFS for 0.25 s: -20 dB to -50 dBm (the floor), where the peak reads -10 dBFS
 }
 
 int main() {
