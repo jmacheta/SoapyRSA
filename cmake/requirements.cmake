@@ -10,5 +10,5 @@ endif ()
 
 if (SOAPY_RSA_TESTS)
   # the dynamic CRT on MSVC: the tests pass std types across the SoapySDR DLL
-  CPMAddPackage(NAME googletest GITHUB_REPOSITORY google/googletest VERSION 1.17.0 OPTIONS "gtest_force_shared_crt ON")
+  CPMAddPackage(NAME googletest GITHUB_REPOSITORY google/googletest VERSION 1.17.0 OPTIONS "gtest_force_shared_crt ON" "INSTALL_GTEST OFF")
 endif ()
