@@ -1,58 +1,53 @@
-#include "rsa_api.hpp"
+#include "soapy_rsa_private/rsa_api.hpp"
 
-#include <string_view>
-
-#ifndef SOAPY_RSA_FAKE
-#include <dlfcn.h>
 #include <cstdlib>
-#endif
+
+#include "soapy_rsa_private/library.hpp"
 
 namespace soapy_rsa {
-std::expected<Api, std::string> load_api() {
+
+std::string library_path(std::string_view from_args) {
+  if(!from_args.empty()) {
+    return std::string(from_args);
+  }
+  if(char const *const from_env = std::getenv("SOAPY_RSA_API_LIBRARY"); from_env != nullptr && *from_env != '\0') {
+    return from_env;
+  }
+  return SOAPY_RSA_LIBRARY; // found at configure time (cmake/FindRSA_API.cmake)
+}
+
+std::expected<Api, std::string> load_api(std::string_view library_from_args) {
   Api result{};
 #ifdef SOAPY_RSA_FAKE
+  (void)library_from_args;
 #define X(name) result.name = &RSA_API::name;
   SOAPY_RSA_FUNCTIONS(X)
 #undef X
 #else
-  // libRSA_API.so exports about 900 boost symbols that clash with host applications (libuhd, ...): RTLD_DEEPBIND keeps its own. It leaves the
-  // cyusb symbols undefined, so libcyusb_shared.so (next to it) goes in first, global, and needs libusb.
-  // The vendor library closes its USB handle with transfers still in flight and libusb then prints "Device handle closed while transfer was
-  // still being processed" for each one at every disconnect. libusb reads LIBUSB_DEBUG when the library initialises it, so it is set before
-  // anything is loaded. It is process-wide: every libusb user of the host (other SDR sources) loses its log output too. A value the user set
-  // stays.
-  setenv("LIBUSB_DEBUG", "0", 0);
-  std::string const library = SOAPY_RSA_LIBRARY;
-  std::string const cyusb = library.substr(0, library.rfind('/') + 1) + "libcyusb_shared.so";
-  dlopen("libstdc++.so.6", RTLD_NOW | RTLD_GLOBAL); // cyusb needs its typeinfo; a host that loads modules RTLD_LOCAL (python) has none global
-  dlopen("libusb-1.0.so.0", RTLD_NOW | RTLD_GLOBAL);
-  if(dlopen(cyusb.c_str(), RTLD_NOW | RTLD_GLOBAL) == nullptr) {
-    return std::unexpected(dlerror());
+  std::string const library = library_path(library_from_args);
+  auto const handle = open_library(library);
+  if(!handle) {
+    return std::unexpected(handle.error());
   }
-  void *handle = dlopen(library.c_str(), RTLD_NOW | RTLD_LOCAL | RTLD_DEEPBIND);
-  if(handle == nullptr) {
-    return std::unexpected(dlerror());
-  }
-#define X(name) \
-  if((result.name = reinterpret_cast<decltype(result.name)>(dlsym(handle, #name))) == nullptr) { \
-    return std::unexpected(#name " not found in " + library); \
+#define X(name)                                                                                                                                      \
+  if((result.name = reinterpret_cast<decltype(result.name)>(find_symbol(*handle, #name))) == nullptr) {                                              \
+    return std::unexpected(#name " not found in " + library);                                                                                        \
   }
   SOAPY_RSA_FUNCTIONS(X)
 #undef X
 #endif
-  // RSA API 2.0.0096 delivers every IQ block twice (2.03x the reported rate, XFER_DISCONTINUITY on each): refuse it
   char version[200] = {};
   if(auto const status = result.DEVICE_GetAPIVersion(version); status != RSA_API::noError) {
     return std::unexpected(std::string("DEVICE_GetAPIVersion: ") + result.DEVICE_GetErrorString(status));
   }
-  if(!std::string_view(version).starts_with("1.")) {
-    return std::unexpected(std::string("RSA API ") + version + " is not supported (2.0.0096 duplicates the IQ blocks), use 1.0.0014");
+  if(auto const accepted = check_api_version(version); !accepted) {
+    return std::unexpected(accepted.error());
   }
   return result;
 }
 
-std::expected<Api const *, std::string> api() {
-  static std::expected<Api, std::string> const instance = load_api();
+std::expected<Api const *, std::string> api(std::string_view library_from_args) {
+  static std::expected<Api, std::string> const instance = load_api(library_from_args);
   if(!instance) {
     return std::unexpected(instance.error());
   }

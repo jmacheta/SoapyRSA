@@ -27,8 +27,8 @@ struct State {
   bool connected = false;
   int ext_ref = 0;
   bool ext_ref_no_signal = false; // selecting the external reference fails (no lock)
-  bool auto_attenuation = true; // Preset: on
-  double attenuator_db = 0;     // what auto attenuation chose, or the manual value
+  bool auto_attenuation = true;   // Preset: on
+  double attenuator_db = 0;       // what auto attenuation chose, or the manual value
   bool sensor_calls_fail = false; // every status read returns an error
   bool over_temperature = false;
   bool warmed_up = true;

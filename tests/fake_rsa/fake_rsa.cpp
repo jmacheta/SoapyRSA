@@ -16,8 +16,8 @@ void reset() { state() = State{}; }
 
 } // namespace fake_rsa
 
-constexpr double kCountsPerUnit = 8192;
-constexpr double kBandwidthPerRate = 5.0 / 7.0;
+constexpr double counts_per_unit = 8192;
+constexpr double bandwidth_per_rate = 5.0 / 7.0;
 
 using fake_rsa::State;
 using fake_rsa::state;
@@ -64,7 +64,7 @@ ReturnStatus DEVICE_GetAPIVersion(char *apiVersion) {
   return noError;
 }
 
-const char *DEVICE_GetErrorString(ReturnStatus status) { return status == noError ? "no error" : "fake error"; }
+char const *DEVICE_GetErrorString(ReturnStatus status) { return status == noError ? "no error" : "fake error"; }
 
 ReturnStatus CONFIG_Preset() {
   state().calls += "Preset ";
@@ -135,13 +135,13 @@ ReturnStatus CONFIG_GetRFPreampEnable(bool *enable) {
   return noError;
 }
 
-#define FAKE_STATUS(name, arg, field) \
-  ReturnStatus name(arg) { \
-    if(state().sensor_calls_fail) { \
-      return errorFailed; \
-    } \
-    *value = state().field; \
-    return noError; \
+#define FAKE_STATUS(name, arg, field)                                                                                                                \
+  ReturnStatus name(arg) {                                                                                                                           \
+    if(state().sensor_calls_fail) {                                                                                                                  \
+      return errorFailed;                                                                                                                            \
+    }                                                                                                                                                \
+    *value = state().field;                                                                                                                          \
+    return noError;                                                                                                                                  \
   }
 FAKE_STATUS(DEVICE_GetOverTemperatureStatus, bool *value, over_temperature)
 FAKE_STATUS(ALIGN_GetWarmupStatus, bool *value, warmed_up)
@@ -211,12 +211,12 @@ ReturnStatus IQSTREAM_SetAcqBandwidth(double bwHz_req) {
 // The rate: the slowest 56 MS/s / 2^N whose bandwidth (5/7 of it) holds the request
 ReturnStatus IQSTREAM_GetAcqParameters(double *bwHz_act, double *srSps) {
   double rate = 56e6;
-  while(rate / 2 * kBandwidthPerRate >= state().requested_bandwidth_hz - 1.0 && rate > 3.5e6) {
+  while(rate / 2 * bandwidth_per_rate >= state().requested_bandwidth_hz - 1.0 && rate > 3.5e6) {
     rate /= 2;
   }
   *srSps = rate;
   state().rate_hz = rate;
-  *bwHz_act = rate * kBandwidthPerRate;
+  *bwHz_act = rate * bandwidth_per_rate;
   return noError;
 }
 
@@ -248,13 +248,13 @@ ReturnStatus IQSTREAM_GetIQData(void *iqdata, int *iqlen, IQSTRMIQINFO *iqinfo) 
   auto *out = static_cast<int16_t *>(iqdata);
   for(size_t i = 0; i < n; ++i) {
     std::complex<float> x = s.signal[s.position + i];
-    out[2 * i] = static_cast<int16_t>(std::lround(static_cast<double>(x.real()) * kCountsPerUnit));
-    out[2 * i + 1] = static_cast<int16_t>(std::lround(static_cast<double>(x.imag()) * kCountsPerUnit));
+    out[2 * i] = static_cast<int16_t>(std::lround(static_cast<double>(x.real()) * counts_per_unit));
+    out[2 * i + 1] = static_cast<int16_t>(std::lround(static_cast<double>(x.imag()) * counts_per_unit));
   }
   iqinfo->timestamp = static_cast<uint64_t>(static_cast<double>(s.position) * 112e6 / s.rate_hz);
   s.position += n;
   *iqlen = static_cast<int>(n);
-  iqinfo->scaleFactor = std::sqrt(50.0 * 1e-3) / kCountsPerUnit; // volts into 50 ohm: 1.0 = 0 dBm
+  iqinfo->scaleFactor = std::sqrt(50.0 * 1e-3) / counts_per_unit; // volts into 50 ohm: 1.0 = 0 dBm
   iqinfo->acqStatus = 0;
   if(n > 0 && !s.status_per_call.empty()) {
     iqinfo->acqStatus = s.status_per_call.front();

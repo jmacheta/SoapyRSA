@@ -1,2 +1,6 @@
 build/
+install/
+.cpm-cache/
+CMakeUserPresets.json
 Tektronix/
+.cache/

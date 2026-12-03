@@ -1,6 +1,6 @@
 #include <SoapySDR/Registry.hpp>
 
-#include "rsa_device.hpp"
+#include "soapy_rsa/rsa_device.hpp"
 
 static SoapySDR::Device *make_rsa(SoapySDR::Kwargs const &args) { return new soapy_rsa::RsaDevice(args); }
 
