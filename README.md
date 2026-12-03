@@ -55,7 +55,8 @@ Device arguments: `serial=B010676` (default: the first found), `ref_clock=intern
 
 - **RX only, one channel, one device per process** (the API allows one), one open stream.
 - **Retune restarts the stream.** The API wants the device stopped for every setting, so `setFrequency`, `setGain`, `setSampleRate` and the settings stop
-  and restart the stream when it runs (the samples in between are lost, not flagged). The time is in the hardware numbers below. Settings made before
+  and restart the stream when it runs (the samples in between are lost, not flagged). Measured on the RSA507A (14 MS/s, 5 retunes each, set call until the first
+  samples): frequency about 0.6 s (the first one up to 1.4 s), sample rate about 1.6 s, gain about 10 ms. Settings made before
   `activateStream` cost nothing extra.
 - `IQSTREAM_GetIQData` does not block: the reader polls every 200 us until samples or the timeout.
 - Never `ALIGN_RunAlignment` (it shifted the levels by about -5.6 dB until the cable was replugged): the module does not call it.
@@ -63,6 +64,13 @@ Device arguments: `serial=B010676` (default: the first found), `ref_clock=intern
   with `kill -9`. Use `timeout -s KILL` in scripts.
 - Not verified: the power convention of `scaleFactor` (peak or RMS, a possible 3 dB offset), `ref_clock=external`, rates below 14 MS/s,
   RSA models other than the RSA507A.
+
+## Verified on the RSA507A B010676 (USB 3, API 1.0.0014, 2026-12-03)
+
+- `SoapySDRUtil --find`, `--probe`, `--rate=14e6` (30 s, 13.999 MS/s, no overflow).
+- 30 s of `readStream` from Python (CS16): 14 MS/s delivers 13.9988 MS/s by wall time and 14.0000 by the hardware timestamps, 56 MS/s 55.9964 and 56.0000;
+  no overflow and no timeout; the longest gap between two reads 8.3 ms and 5.2 ms.
+- CF32 level at 2427 MHz, 56 MS/s, gain 60 (reference level -30 dBm), median noise in 2 MHz: -82.9 dBm with the preamp (`auto`), -63.4 dBm with `preamp=off`.
 
 ## Layout
 

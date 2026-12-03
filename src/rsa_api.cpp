@@ -18,6 +18,7 @@ std::expected<Api, std::string> load_api() {
   // cyusb symbols undefined, so libcyusb_shared.so (next to it) goes in first, global, and needs libusb.
   std::string const library = SOAPY_RSA_LIBRARY;
   std::string const cyusb = library.substr(0, library.rfind('/') + 1) + "libcyusb_shared.so";
+  dlopen("libstdc++.so.6", RTLD_NOW | RTLD_GLOBAL); // cyusb needs its typeinfo; a host that loads modules RTLD_LOCAL (python) has none global
   dlopen("libusb-1.0.so.0", RTLD_NOW | RTLD_GLOBAL);
   if(dlopen(cyusb.c_str(), RTLD_NOW | RTLD_GLOBAL) == nullptr) {
     return std::unexpected(dlerror());
