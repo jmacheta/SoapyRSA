@@ -20,6 +20,7 @@ namespace soapy_rsa {
   X(CONFIG_Preset) \
   X(CONFIG_SetAutoAttenuationEnable) \
   X(CONFIG_SetCenterFreq) \
+  X(CONFIG_SetEnableGnssTimeRefAlign) \
   X(CONFIG_SetFrequencyReferenceSource) \
   X(CONFIG_SetRFAttenuator) \
   X(CONFIG_SetRFPreampEnable) \
@@ -33,6 +34,9 @@ namespace soapy_rsa {
   X(DEVICE_Search) \
   X(DEVICE_Stop) \
   X(GNSS_GetHwInstalled) \
+  X(GNSS_SetAntennaPower) \
+  X(GNSS_SetSatSystem) \
+  X(GNSS_SetEnable) \
   X(GNSS_GetStatusRxLock) \
   X(IQSTREAM_ClearAcqStatus) \
   X(IQSTREAM_GetAcqParameters) \

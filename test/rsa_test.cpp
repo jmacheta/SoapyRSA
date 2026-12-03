@@ -230,10 +230,13 @@ static void test_gain_elements() {
   fake::state().calls.clear();
   dev->setGain(SOAPY_SDR_RX, 0, "ATT", 20.4); // restarts, manual attenuation, rounded to the 1 dB step
   CHECK(fake::state().calls == "StreamStop Stop CenterFreq AutoAtt RefLevel Att Preamp Run StreamStart ");
-  CHECK(!fake::state().auto_attenuation && fake::state().attenuator_db == 20);
+  CHECK(!fake::state().auto_attenuation && fake::state().attenuator_db == -20);
   CHECK(dev->getGain(SOAPY_SDR_RX, 0, "ATT") == 20); // read back from the device
+  dev->setGain(SOAPY_SDR_RX, 0, 60);
+  CHECK(dev->getGain(SOAPY_SDR_RX, 0, "ATT") == 13); // auto attenuation: what the device chose, in positive dB
+  dev->setGain(SOAPY_SDR_RX, 0, "ATT", 20);
   dev->setGain(SOAPY_SDR_RX, 0, "ATT", 99);
-  CHECK(fake::state().attenuator_db == 51);
+  CHECK(fake::state().attenuator_db == -51);
   fake::state().calls.clear();
   dev->setGain(SOAPY_SDR_RX, 0, "ATT", 51); // unchanged: no restart
   CHECK(fake::state().calls.empty());
@@ -253,7 +256,7 @@ static void test_gain_elements() {
   CHECK(!fake::state().auto_attenuation);
   dev->setGain(SOAPY_SDR_RX, 0, "NOPE", 3); // no throw
   dev->setGain(SOAPY_SDR_RX, 0, "ATT", std::nan(""));
-  CHECK(fake::state().attenuator_db == 10);
+  CHECK(fake::state().attenuator_db == -10);
   dev->closeStream(stream);
 }
 
@@ -271,6 +274,10 @@ static void test_clock_source_and_time() {
   CHECK(fake::state().ext_ref == 1 && dev->getClockSource() == "external" && dev->readSetting("ref_clock") == "external");
   dev->writeSetting("ref_clock", "internal"); // the alias
   CHECK(fake::state().ext_ref == 0 && dev->getClockSource() == "internal");
+  fake::state().ext_ref_no_signal = true; // no reference connected: the stream keeps running on the internal one
+  dev->setClockSource("external");
+  CHECK(dev->getClockSource() == "internal" && fake::state().running && fake::state().ext_ref == 0);
+  fake::state().ext_ref_no_signal = false;
   dev->writeSetting("ref_clock", "bogus"); // ignored, no throw
   dev->writeSetting("nope", "1");
   dev->closeStream(stream);
@@ -284,6 +291,33 @@ static void test_clock_source_and_time() {
   with_gnss.activateStream(s2, 0, 0, 0);
   CHECK(fake::state().ext_ref == 2);
   with_gnss.closeStream(s2);
+}
+
+static void test_gnss_optional() {
+  auto dev = open_device();
+  CHECK(dev->listTimeSources().empty() && dev->getSettingInfo().size() == 1);
+  dev->writeSetting("gnss_antenna_power", "true"); // no hardware: ignored
+  CHECK(!fake::state().gnss_antenna_power);
+  dev.reset();
+  fake::reset();
+  fake::state().gnss_installed = true;
+  RsaDevice gnss({});
+  CHECK(gnss.getSettingInfo().size() == 3 && gnss.readSetting("gnss_antenna_power") == "false" && gnss.readSetting("gnss_system") == "gps+glonass");
+  CHECK((gnss.listTimeSources() == std::vector<std::string>{"internal", "gnss"}) && gnss.getTimeSource() == "internal");
+  auto *stream = gnss.setupStream(SOAPY_SDR_RX, SOAPY_SDR_CS16, {}, {});
+  fake::state().signal.assign(4096, std::complex<float>(0, 0));
+  gnss.activateStream(stream, 0, 0, 0);
+  CHECK(!fake::state().gnss_enabled); // nothing asked: the receiver stays off
+  gnss.writeSetting("gnss_antenna_power", "true");
+  gnss.writeSetting("gnss_system", "gps");
+  gnss.writeSetting("gnss_system", "bogus"); // ignored
+  CHECK(fake::state().gnss_enabled && fake::state().gnss_antenna_power && fake::state().gnss_system == 3);
+  gnss.setTimeSource("gnss");
+  CHECK(fake::state().gnss_time_align && gnss.getTimeSource() == "gnss");
+  gnss.setTimeSource("internal");
+  gnss.writeSetting("gnss_antenna_power", "false");
+  CHECK(!fake::state().gnss_enabled && !fake::state().gnss_antenna_power && !fake::state().gnss_time_align);
+  gnss.closeStream(stream);
 }
 
 static void test_hardware_time() {
@@ -361,6 +395,7 @@ int main() {
   test_agc_and_bandwidth();
   test_gain_elements();
   test_clock_source_and_time();
+  test_gnss_optional();
   test_hardware_time();
   test_sensors();
   std::printf(failures == 0 ? "all tests passed\n" : "%d checks failed\n", failures);

@@ -73,6 +73,9 @@ public:
   void setClockSource(std::string const &source) override;
   std::string getClockSource() const override;
 
+  std::vector<std::string> listTimeSources() const override;
+  void setTimeSource(std::string const &source) override;
+  std::string getTimeSource() const override;
   bool hasHardwareTime(std::string const &what = "") const override;
   long long getHardwareTime(std::string const &what = "") const override;
 
@@ -109,6 +112,7 @@ private:
   // all under mutex_ (the API is not documented thread safe; the caller changes settings from another thread than the reader)
   void start();
   void stop();
+  void apply_gnss();         // GNSS enable, system, antenna power, time alignment: only with GNSS hardware
   void apply_if_streaming(); // a setting changed: the API wants the device stopped for it, so a running stream restarts
   bool preamp_on() const;
   double ticks_to_ns(uint64_t ticks) const;
@@ -133,6 +137,10 @@ private:
   bool attenuation_auto_ = true; // ATT sets it false; REF and AGC set it true
   double attenuation_db_ = 0;    // the manual attenuation
   bool applied_ = false;         // start() ran once: the device holds our settings, getGain reads them back
+  bool gnss_antenna_power_ = false; // the antenna bias; off until the user asks
+  std::string gnss_system_ = "gps+glonass";
+  bool gnss_time_ = false;          // time source gnss
+  bool applied_gnss_ = false;
   bool overrange_ = false;       // the last block was over range
 
   bool stream_open_ = false;

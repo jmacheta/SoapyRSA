@@ -26,6 +26,7 @@ struct State {
   bool running = false;
   bool connected = false;
   int ext_ref = 0;
+  bool ext_ref_no_signal = false; // selecting the external reference fails (no lock)
   bool auto_attenuation = true; // Preset: on
   double attenuator_db = 0;     // what auto attenuation chose, or the manual value
   bool sensor_calls_fail = false; // every status read returns an error
@@ -34,6 +35,10 @@ struct State {
   bool alignment_needed = false;
   bool gnss_installed = false;
   bool gnss_lock = false;
+  bool gnss_enabled = false;
+  int gnss_system = 0;
+  bool gnss_antenna_power = false;
+  bool gnss_time_align = false;
   double ext_ref_hz = 0; // 0: no reference seen
   bool battery_present = true;
   double battery_percent = 80;

@@ -90,6 +90,9 @@ ReturnStatus CONFIG_SetCenterFreq(double cf) {
 }
 
 ReturnStatus CONFIG_SetFrequencyReferenceSource(FREQREF_SOURCE src) {
+  if(src == FRS_EXTREF && state().ext_ref_no_signal) {
+    return errorFailed;
+  }
   state().ext_ref = static_cast<int>(src);
   return noError;
 }
@@ -121,9 +124,9 @@ ReturnStatus CONFIG_SetRFAttenuator(double value) {
   return noError;
 }
 
-// the fake's auto attenuation: reference level above -10 dBm needs none, then 1 dB per dB (a stand-in, not the real rule)
+// negative dB as the real API; the fake's auto attenuation follows what was measured (-13 at -30 dBm, -51 at +10 dBm), not the real rule
 ReturnStatus CONFIG_GetRFAttenuator(double *value) {
-  *value = state().auto_attenuation ? std::clamp(-10 - state().reference_dbm, 0.0, 51.0) : state().attenuator_db;
+  *value = state().auto_attenuation ? -std::clamp(state().reference_dbm + 43, 0.0, 51.0) : state().attenuator_db;
   return noError;
 }
 
@@ -145,6 +148,26 @@ FAKE_STATUS(ALIGN_GetWarmupStatus, bool *value, warmed_up)
 FAKE_STATUS(ALIGN_GetAlignmentNeeded, bool *value, alignment_needed)
 FAKE_STATUS(GNSS_GetHwInstalled, bool *value, gnss_installed)
 FAKE_STATUS(GNSS_GetStatusRxLock, bool *value, gnss_lock)
+
+ReturnStatus GNSS_SetEnable(bool enable) {
+  state().gnss_enabled = enable;
+  return noError;
+}
+
+ReturnStatus GNSS_SetSatSystem(GNSS_SATSYS system) {
+  state().gnss_system = static_cast<int>(system);
+  return noError;
+}
+
+ReturnStatus GNSS_SetAntennaPower(bool powered) {
+  state().gnss_antenna_power = powered;
+  return noError;
+}
+
+ReturnStatus CONFIG_SetEnableGnssTimeRefAlign(bool enable) {
+  state().gnss_time_align = enable;
+  return noError;
+}
 
 ReturnStatus POWER_GetStatus(POWER_INFO *info) {
   if(state().sensor_calls_fail) {

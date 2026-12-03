@@ -80,7 +80,12 @@ RSA_API_DLL ReturnStatus CONFIG_GetFrequencyReferenceSource(FREQREF_SOURCE *src)
 RSA_API_DLL ReturnStatus DEVICE_GetOverTemperatureStatus(bool *overTemperature);
 RSA_API_DLL ReturnStatus ALIGN_GetWarmupStatus(bool *warmedUp);
 RSA_API_DLL ReturnStatus ALIGN_GetAlignmentNeeded(bool *needed);
+typedef enum { GNSS_NOSYS = 0, GNSS_GPS_GLONASS = 1, GNSS_GPS_BEIDOU = 2, GNSS_GPS = 3, GNSS_GLONASS = 4, GNSS_BEIDOU = 5 } GNSS_SATSYS;
 RSA_API_DLL ReturnStatus GNSS_GetHwInstalled(bool *installed);
+RSA_API_DLL ReturnStatus GNSS_SetEnable(bool enable);
+RSA_API_DLL ReturnStatus GNSS_SetSatSystem(GNSS_SATSYS satSystem);
+RSA_API_DLL ReturnStatus GNSS_SetAntennaPower(bool powered);
+RSA_API_DLL ReturnStatus CONFIG_SetEnableGnssTimeRefAlign(bool enable);
 RSA_API_DLL ReturnStatus GNSS_GetStatusRxLock(bool *lock);
 RSA_API_DLL ReturnStatus POWER_GetStatus(POWER_INFO *powerInfo);
 RSA_API_DLL ReturnStatus REFTIME_GetCurrentTime(time_t *o_timeSec, uint64_t *o_timeNsec, uint64_t *o_timestamp);

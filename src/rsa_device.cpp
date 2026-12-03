@@ -23,6 +23,10 @@ constexpr std::string_view kGain = "REF";
 constexpr std::string_view kPreamp = "PREAMP";
 constexpr std::string_view kAttenuator = "ATT";
 
+// GNSS_SATSYS by the names of the gnss_system setting
+constexpr std::pair<std::string_view, GNSS_SATSYS> kGnssSystems[] = {{"gps+glonass", GNSS_GPS_GLONASS}, {"gps+beidou", GNSS_GPS_BEIDOU}, {"gps", GNSS_GPS},
+                                                                    {"glonass", GNSS_GLONASS}, {"beidou", GNSS_BEIDOU}};
+
 // Highest tuning frequency by model, from the data sheets. The RSA306 and 500A series share the 40 MHz IQ stream.
 struct Model {
   std::string_view prefix;
@@ -153,14 +157,23 @@ void RsaDevice::start() {
     check(api_->CONFIG_SetAutoAttenuationEnable(attenuation_auto_), "CONFIG_SetAutoAttenuationEnable");
     check(api_->CONFIG_SetReferenceLevel(reference_dbm_), "CONFIG_SetReferenceLevel");
     if(!attenuation_auto_) {
-      check(api_->CONFIG_SetRFAttenuator(attenuation_db_), "CONFIG_SetRFAttenuator");
+      check(api_->CONFIG_SetRFAttenuator(-attenuation_db_), "CONFIG_SetRFAttenuator"); // the API counts it in negative dB (0 to -51)
     }
     // The API leaves the preamp off, and the reference level alone does not lower the noise floor (-65 dBm in 2 MHz at 2.4 GHz); the preamp
     // gives -82 dBm. scaleFactor includes its gain, so the levels read the same.
     check(api_->CONFIG_SetRFPreampEnable(preamp_on()), "CONFIG_SetRFPreampEnable");
+    apply_gnss();
     if(clock_ != applied_clock_) {
-      check(api_->CONFIG_SetFrequencyReferenceSource(clock_ == "gnss" ? FRS_GNSS : clock_ == "external" ? FRS_EXTREF : FRS_INTERNAL),
-            "CONFIG_SetFrequencyReferenceSource");
+      // Fails when the source has no signal ("Local oscillator did not achieve lock", 3009): the stream still has to start, on the old source
+      auto const select = [&](std::string const &source) {
+        return api_->CONFIG_SetFrequencyReferenceSource(source == "gnss" ? FRS_GNSS : source == "external" ? FRS_EXTREF : FRS_INTERNAL);
+      };
+      if(auto const status = select(clock_); status != noError) {
+        SoapySDR_logf(SOAPY_SDR_WARNING, "RSA: clock source %s failed: %s (%d), back to %s", clock_.c_str(), api_->DEVICE_GetErrorString(status),
+                      static_cast<int>(status), applied_clock_.c_str());
+        clock_ = applied_clock_;
+        check(select(clock_), "CONFIG_SetFrequencyReferenceSource");
+      }
       applied_clock_ = clock_;
     }
     check(api_->IQSTREAM_SetAcqBandwidth(rate_ * kBandwidthPerRate), "IQSTREAM_SetAcqBandwidth");
@@ -186,6 +199,31 @@ void RsaDevice::start() {
   overrange_reported_ = false;
   overflow_ = false;
   active_reference_dbm_ = reference_dbm_;
+}
+
+// Optional hardware: a failure is logged, the stream still starts (the antenna bias stays off unless asked for)
+void RsaDevice::apply_gnss() {
+  if(!gnss_installed_) {
+    return;
+  }
+  auto const warn = [&](ReturnStatus status, char const *what) {
+    if(status != noError) {
+      SoapySDR_logf(SOAPY_SDR_WARNING, "RSA %s failed: %s (%d)", what, api_->DEVICE_GetErrorString(status), static_cast<int>(status));
+    }
+  };
+  bool const wanted = gnss_antenna_power_ || gnss_time_ || clock_ == "gnss";
+  if(wanted) {
+    warn(api_->GNSS_SetEnable(true), "GNSS_SetEnable");
+    auto const system = std::ranges::find(kGnssSystems, gnss_system_, &std::pair<std::string_view, GNSS_SATSYS>::first);
+    warn(api_->GNSS_SetSatSystem(system->second), "GNSS_SetSatSystem");
+    warn(api_->GNSS_SetAntennaPower(gnss_antenna_power_), "GNSS_SetAntennaPower");
+    warn(api_->CONFIG_SetEnableGnssTimeRefAlign(gnss_time_), "CONFIG_SetEnableGnssTimeRefAlign");
+  } else if(applied_gnss_) {
+    warn(api_->CONFIG_SetEnableGnssTimeRefAlign(false), "CONFIG_SetEnableGnssTimeRefAlign");
+    warn(api_->GNSS_SetAntennaPower(false), "GNSS_SetAntennaPower");
+    warn(api_->GNSS_SetEnable(false), "GNSS_SetEnable");
+  }
+  applied_gnss_ = wanted;
 }
 
 void RsaDevice::apply_if_streaming() {
@@ -382,7 +420,9 @@ double RsaDevice::getGain(int, size_t, std::string const &name) const {
   if(name == kAttenuator) {
     double value = attenuation_auto_ ? 0 : attenuation_db_;
     if(applied_) {
-      api_->CONFIG_GetRFAttenuator(&value);
+      if(api_->CONFIG_GetRFAttenuator(&value) == noError) {
+        value = 0.0 - value; // negative dB in the API (measured: auto attenuation reads -13 at -30 dBm reference level, -51 at +10 dBm)
+      }
     }
     return value;
   }
@@ -539,7 +579,27 @@ SoapySDR::ArgInfoList RsaDevice::getSettingInfo() const {
   preamp.description = "auto: on at reference level -10 dBm and below (gain 40 dB and more), where it lowers the noise floor by up to 19 dB";
   preamp.type = SoapySDR::ArgInfo::STRING;
   preamp.options = {"auto", "on", "off"};
-  return {preamp}; // ref_clock is an alias of the clock source and not listed
+  SoapySDR::ArgInfoList list{preamp}; // ref_clock is an alias of the clock source and not listed
+  if(gnss_installed_) {
+    SoapySDR::ArgInfo power;
+    power.key = "gnss_antenna_power";
+    power.value = "false";
+    power.name = "GNSS antenna power";
+    power.description = "DC bias on the GNSS antenna input (active antenna)";
+    power.type = SoapySDR::ArgInfo::BOOL;
+    SoapySDR::ArgInfo system;
+    system.key = "gnss_system";
+    system.value = "gps+glonass";
+    system.name = "GNSS system";
+    system.description = "satellite systems of the receiver";
+    system.type = SoapySDR::ArgInfo::STRING;
+    for(auto const &entry : kGnssSystems) {
+      system.options.emplace_back(entry.first);
+    }
+    list.push_back(power);
+    list.push_back(system);
+  }
+  return list;
 }
 
 // A host does not catch: a bad key or value is logged and ignored
@@ -551,6 +611,10 @@ void RsaDevice::writeSetting(std::string const &key, std::string const &value) {
   std::lock_guard lock(mutex_);
   if(key == "preamp" && (value == "auto" || value == "on" || value == "off")) {
     preamp_ = value;
+  } else if(key == "gnss_antenna_power" && gnss_installed_ && (value == "true" || value == "false")) {
+    gnss_antenna_power_ = value == "true";
+  } else if(key == "gnss_system" && gnss_installed_ && std::ranges::contains(kGnssSystems, value, &std::pair<std::string_view, GNSS_SATSYS>::first)) {
+    gnss_system_ = value;
   } else {
     SoapySDR_logf(SOAPY_SDR_WARNING, "RSA: setting %s=%s not supported, ignored", key.c_str(), value.c_str());
     return;
@@ -565,6 +629,12 @@ std::string RsaDevice::readSetting(std::string const &key) const {
   std::lock_guard lock(mutex_);
   if(key == "preamp") {
     return preamp_;
+  }
+  if(key == "gnss_antenna_power" && gnss_installed_) {
+    return gnss_antenna_power_ ? "true" : "false";
+  }
+  if(key == "gnss_system" && gnss_installed_) {
+    return gnss_system_;
   }
   SoapySDR_logf(SOAPY_SDR_WARNING, "RSA: no setting %s", key.c_str());
   return "";
@@ -596,6 +666,29 @@ void RsaDevice::setClockSource(std::string const &source) {
 std::string RsaDevice::getClockSource() const {
   std::lock_guard lock(mutex_);
   return clock_;
+}
+
+// Time source: the default is the free-running counter; gnss aligns the reference time to the GNSS 1PPS (GNSS hardware only)
+std::vector<std::string> RsaDevice::listTimeSources() const {
+  return gnss_installed_ ? std::vector<std::string>{"internal", "gnss"} : std::vector<std::string>{};
+}
+
+void RsaDevice::setTimeSource(std::string const &source) {
+  auto const sources = listTimeSources();
+  if(std::ranges::find(sources, source) == sources.end()) {
+    SoapySDR_logf(SOAPY_SDR_WARNING, "RSA: no time source %s, ignored", source.c_str());
+    return;
+  }
+  std::lock_guard lock(mutex_);
+  if((source == "gnss") != gnss_time_) {
+    gnss_time_ = source == "gnss";
+    apply_if_streaming();
+  }
+}
+
+std::string RsaDevice::getTimeSource() const {
+  std::lock_guard lock(mutex_);
+  return gnss_time_ ? "gnss" : "internal";
 }
 
 // Hardware time: the 112 MHz timestamp counter in ns, the same clock as the timeNs of readStream. REFTIME_SetReferenceTime only maps the
@@ -691,11 +784,14 @@ std::string RsaDevice::readSensor(std::string const &key) const {
     if(auto const status = api_->CONFIG_GetFrequencyReferenceSource(&source); status != noError) {
       return failed("CONFIG_GetFrequencyReferenceSource", status);
     }
+    if(source != FRS_EXTREF) { // the call fails with "External Reference Not Enabled" otherwise
+      return "false";
+    }
     double frequency = 0;
     if(auto const status = api_->CONFIG_GetExternalRefFrequency(&frequency); status != noError) {
       return failed("CONFIG_GetExternalRefFrequency", status);
     }
-    return source == FRS_EXTREF && frequency > 0 ? "true" : "false";
+    return frequency > 0 ? "true" : "false";
   }
   if(key == "external_power" || key == "battery_percent") {
     POWER_INFO power{};
