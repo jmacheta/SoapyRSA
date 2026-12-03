@@ -1,0 +1,112 @@
+---
+version: "0.2"
+language: en
+caseSensitive: false
+
+useGitignore: false # ensures better compatibility when used in multiple projects
+
+enabledFileTypes:
+ - cpp
+ - c
+ - markdown
+ - cmake
+ - json
+ - yaml
+
+files: /**
+ignorePaths:
+ - .clangd
+ - .clang-format
+ - .cmake-format
+ - .cspell.yml
+ - .git/**
+ - build/**
+ - install/**
+ - .cpm-cache/**
+ - Tektronix/**
+ - cmake/CPM.cmake # vendored third-party file, not ours to spell-check
+ - LICENSE.txt
+
+ignoreRegExpList:
+ - /-W(no)*[a-z]+/g # ignore compiler warning flags
+ - /-D[A-Z]+/g # ignore compiler define flags
+
+words:
+- altera
+- argn
+- asan
+- beidou
+- bugprone
+- buildsystems
+- cppcheck
+- ctest
+- cxxflags
+- cyusb
+- dbfs
+- deepbind
+- devsrch
+- dlopen
+- docdir
+- dokumenty
+- elems
+- embe
+- leveld
+- embenet
+- endfunction
+- exitcode
+- fsanitize
+- fstack
+- ftrivial
+- glibcxx
+- glonass
+- gnuc
+- gqrx
+- ibuffovflow
+- ifdef
+- ifndef
+- iqdata
+- iqinfo
+- iqlen
+- iqsod
+- iqsodt
+- iqsoutdest
+- iqsoutdtype
+- iqstream
+- iqstrm
+- iqstrmiqinfo
+- jthread
+- kwargs
+- libcyusb
+- librsa
+- libsoapysdr
+- libstdc
+- libuhd
+- libusb
+- msvc
+- multiarch
+- nolint
+- nonsticky
+- oapy
+- obuff
+- obuffovflow
+- overrange
+- pgrep
+- plugdev
+- psabi
+- reftime
+- replug
+- replugged
+- retunes
+- rtld
+- satsys
+- sdrpp
+- setgain
+- soapyrsa
+- soapysdr
+- strequal
+- suppr
+- tektronix
+- trkgen
+- windres
+- xfer
+
