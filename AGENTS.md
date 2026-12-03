@@ -1,13 +1,11 @@
 # AGENTS.md
 
-Instructions for AI coding agents. Read [README.md](README.md) first, then the documents for your task;
-[doc/README.md](doc/README.md) introduces them all.
+Instructions for AI coding agents. Read [README.md](README.md) first, then the document for your task.
 
 | Task | Read |
 | --- | --- |
-| Understanding the code: layout, loader, what must not throw | [doc/development/architecture.md](doc/development/architecture.md) |
-| Building, presets, the Tektronix library path, tests, Windows cross-compile, install, CI | [doc/development/building_and_testing.md](doc/development/building_and_testing.md) |
-| Writing or reviewing C++ or CMake, formatting, spell check, before committing | [doc/development/coding_style.md](doc/development/coding_style.md) |
-| Comments, file headers, Markdown rules, which document holds what | [doc/development/documentation.md](doc/development/documentation.md) |
-| How the module behaves for a user: install, hosts, settings, limits | [doc/user_guide.md](doc/user_guide.md) |
-| Hardware and vendor API facts, measurements | [doc/rsa507a.md](doc/rsa507a.md) |
+| Changing the code | [doc/development/architecture.md](doc/development/architecture.md) |
+| Building, testing, running on hardware | [doc/development/building_and_testing.md](doc/development/building_and_testing.md) |
+| Before committing: checks, comments, documents | [doc/development/style_and_checks.md](doc/development/style_and_checks.md) |
+| User-visible behavior | [doc/user_guide.md](doc/user_guide.md) |
+| Hardware and vendor API facts | [doc/rsa507a.md](doc/rsa507a.md) |

@@ -1,10 +1,7 @@
 # SoapyRSA documentation
 
-If you want to use the analyzer from a host application, start with the [user guide](user_guide.md): it takes you from
-the Tektronix library to a running stream and explains how the device behaves once it streams. What the hardware and the
-vendor library do that their documentation does not say, and what was measured on the bench, is in [RSA507A and vendor
-library behavior](rsa507a.md).
-
-If you want to change the module, read the [architecture](development/architecture.md) before touching the code and
-[building and testing](development/building_and_testing.md) to build it. The [coding style](development/coding_style.md)
-and the rules for [comments and documents](development/documentation.md) apply before every commit.
+- [User guide](user_guide.md): how the analyzer behaves in a host (gain, rates, settings, sensors, limits).
+- [RSA507A and vendor library behavior](rsa507a.md): measurements and undocumented hardware facts.
+- [Architecture](development/architecture.md): constraints to keep when changing the code.
+- [Building and testing](development/building_and_testing.md): presets, hardware test, Windows cross-compile.
+- [Style and checks](development/style_and_checks.md): format, lint and spell checks, where documentation goes.

@@ -42,6 +42,12 @@ MS/s without an overflow. Reading for 30 s from Python in `CS16` gave 13.9988 MS
 hardware timestamps at 14 MS/s, and 55.9964 and 56.0000 MS/s at 56 MS/s, with no overflow and no timeout; the longest
 gap between two reads was 8.3 ms and 5.2 ms. Once, at 56 MS/s, the library hung and ignored SIGTERM.
 
+`IQSTREAM_GetIQData` returns only whole blocks of the size set by `IQSTREAM_SetIQDataBufferSize`, which the API rounds
+up to its minimum: 65536 pairs at 7 MS/s and above, below that the pairs of about 9.4 ms (32768 at 3.5 MS/s, 8192 at
+875 kS/s, 128 at 13.7 kS/s). A fixed 65536 meant 75 ms bursts at 875 kS/s, which broke WFM audio in SDR++ below 3.5
+MS/s, so the module asks for the minimum. With it, 20 s at each of 56, 14, 3.5, 1.75 and 0.875 MS/s in `CF32` ran
+without an overflow or a timestamp gap, and an FM station stood the same 9 dB above the noise at every rate.
+
 The AGC, set to a 0.25 s window and a one-step release, settled from gain 100 to its final gain of 50 in 0.1 s, and from
 gain 0 in about 0.5 s, in two steps. Its thresholds and the reasons for them are documented with the constants in
 `src/include/soapy_rsa/rsa_device.hpp`.
@@ -63,5 +69,5 @@ of the tracking generator, its level and frequency, was never measured, since it
 real external reference was connected, so `ref_locked` was never seen true, and without a GNSS antenna neither `gnss` as
 the clock source nor `gnss_antenna_power` was tried. `external_power` and `battery_percent` fail on this unit with
 `POWER_GetStatus` error 3502. Whether `getHardwareTime` shares its epoch with the `readStream` timestamps was not
-checked, and no sample rate below 14 MS/s was measured. No RSA model other than the RSA507A was used, and the module has
+checked. No RSA model other than the RSA507A was used, and the module has
 never run on Windows.

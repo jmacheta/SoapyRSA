@@ -1,29 +1,75 @@
 # SoapyRSA
 
-A Tektronix RSA507A is a calibrated spectrum analyzer that streams up to 40 MHz of IQ over USB 3, but Tektronix supports
-it only through its own software and the RSA API. SoapyRSA is a [SoapySDR](https://github.com/pothosware/SoapySDR)
-module (driver key `rsa`) that wraps that API, so the analyzer works as a receiver in any SoapySDR host; SDR++,
-`SoapySDRUtil` and the Python bindings were used with it. The module knows the RSA306 and the RSA500A series, with one
-RX channel and, on units that have the option, the tracking generator as a TX channel, but it has been run only on an
-RSA507A under Linux. It is written in C++23 and released under the BSL-1.0 ([LICENSE.txt](LICENSE.txt)). The code is in
-`src/`, the tests in `tests/` and the documentation in `doc/`.
+A [SoapySDR](https://github.com/pothosware/SoapySDR) module that turns a Tektronix USB real-time spectrum analyzer
+(RSA306, RSA500A series) into an SDR receiver for any SoapySDR application: SDR++, GQRX, GNU Radio, `SoapySDRUtil` or
+Python. You get one RX channel with up to 40 MHz of bandwidth (56 MS/s) from 9 kHz to 7.5 GHz on an RSA507A, and on
+units with the option the tracking generator as a TX channel.
 
-The RSA API is neither part of this repository nor linked, so you download it from Tektronix and the module opens it at
-run time. On Linux only version 1.0.0014 works: 2.x is refused. For Windows the module is cross-compiled with MinGW to
-check that it builds, but it has never been run there.
+## 1. Get the Tektronix RSA API
 
-## Quick start
+Tektronix does not allow the library to be redistributed, so download it from tek.com:
 
-Install the Tektronix library as the [user guide](doc/user_guide.md#the-tektronix-library) describes, then build the
-module, install it and check that SoapySDR finds the analyzer:
+| OS | Version | Download |
+| --- | --- | --- |
+| Linux x86_64 | **1.0.0014 only** (2.x streams incorrectly and is refused) | [RSA API for 64-bit Linux V1.0.0014](https://www.tek.com/en/support/software/application/rsa-application-programming-interface--api-for-64bit-linux--v100014) |
+| Windows x64 | any (none tested) | [RSA API for 64-bit Windows V5.6.0295](https://www.tek.com/en/support/software/application/rsa-application-programming-interface-api-for-64bit-windows-v560295) |
+
+On Linux, unpack the archive and follow its `README_Install.txt` (udev rule, cyusb configuration, `plugdev` group), then
+copy the files where the build finds them:
+
+    sudo cp RSA_API.h /usr/local/include/
+    sudo cp libRSA_API.so libcyusb_shared.so /usr/local/lib/
+
+On Windows, run the installer; it puts the SDK into `C:\Tektronix\RSA_API`, where the build finds it.
+
+## 2. Build and install the module
+
+You need CMake 3.25+, Ninja, a C++23 compiler (GCC 13 or Clang 17) and the SoapySDR development files
+(`sudo apt install libsoapysdr-dev soapysdr-tools`).
 
     cmake --preset native-linux
     cmake --build --preset native-linux-release
     cmake --install build/native-linux --config Release --prefix $HOME/.local
     export SOAPY_SDR_PLUGIN_PATH=$HOME/.local/lib/SoapySDR/modules0.8
+
+If the SDK is not in `/usr/local`, add `-DRSA_API_ROOT=<SDK folder>` to the first command. Put the `export` into your
+shell profile, or install with SoapySDR's own prefix (`--prefix /usr` for the distribution package) and skip it. Check
+that SoapySDR sees the analyzer:
+
     SoapySDRUtil --find=driver=rsa
 
-When the library is not in a default location, add `-DRSA_API_ROOT=<SDK folder>` to the first command. Installed into
-SoapySDR's own prefix, the module needs no `SOAPY_SDR_PLUGIN_PATH`.
+If nothing is found, `SoapySDRUtil --find=driver=rsa -v` says why (library not found, wrong API version, missing
+`libcyusb_shared.so`).
 
-The [documentation index](doc/README.md) leads to the user guide, the bench measurements and the developer documents.
+## 3. Use it with SDR++
+
+SDR++ talks to SoapySDR through its `soapy_source` module, which official builds may lack, so build SDR++ with it. The
+patch in [contrib/sdrpp](contrib/sdrpp/soapy_source.patch) is optional but recommended: it shows the module's on/off
+settings (preamp, auto attenuator, tracking generator, GNSS antenna power) as checkboxes and greys out the gain sliders
+while the AGC or the auto attenuator owns them.
+
+    git clone https://github.com/AlexandreRouma/SDRPlusPlus.git
+    cd SDRPlusPlus
+    git switch -c soapy-rsa bad387c
+    git am <path to SoapyRSA>/contrib/sdrpp/soapy_source.patch
+    cmake -B build -DOPT_BUILD_SOAPY_SOURCE=ON
+    cmake --build build -j
+
+In SDR++, pick the source **SoapySDR**, select the analyzer, choose a sample rate (14 MS/s is a good start) and press
+play. The first start takes a few seconds while the analyzer connects. The gain slider `REF` is the reference level:
+raise it for weak signals until the log reports ADC overrange.
+
+## Other applications
+
+Any SoapySDR host opens the analyzer with the device arguments `driver=rsa` (add `serial=<serial>` when several are
+attached). For example, in GNU Radio use the Soapy source block with device `driver=rsa`, or from Python:
+
+    import SoapySDR
+    sdr = SoapySDR.Device("driver=rsa")
+
+## Good to know
+
+The analyzer behaves like a measuring instrument, not a typical SDR: gain sets the reference level, the bandwidth
+follows the sample rate, each setting change briefly restarts the stream, and only one process can use the analyzer at a
+time. Never run an alignment on a unit used with this module. The [user guide](doc/user_guide.md) explains the settings,
+sensors and limits; [doc/README.md](doc/README.md) lists all documents.

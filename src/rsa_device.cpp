@@ -399,7 +399,9 @@ void RsaDevice::start() {
       throw std::runtime_error(std::format("RSA runs the stream at {} S/s, not the {} S/s asked", rate, rate_));
     }
     check(api_->IQSTREAM_SetOutputConfiguration(IQSOD_CLIENT, IQSODT_INT16), "IQSTREAM_SetOutputConfiguration");
-    check(api_->IQSTREAM_SetIQDataBufferSize(1 << 16), "IQSTREAM_SetIQDataBufferSize"); // in IQ pairs
+    // The smallest block: the API rounds up to its minimum (65536 pairs, about 9.4 ms at 7 MS/s and below), and GetIQData returns only
+    // whole blocks, so a fixed 65536 handed SDR++ 75 ms bursts at 875 kS/s and broke its audio
+    check(api_->IQSTREAM_SetIQDataBufferSize(1), "IQSTREAM_SetIQDataBufferSize"); // in IQ pairs
     check(api_->IQSTREAM_GetIQDataBufferSize(&buffer_pairs_), "IQSTREAM_GetIQDataBufferSize");
     raw_.assign(2 * static_cast<size_t>(buffer_pairs_), 0);
     api_->IQSTREAM_ClearAcqStatus();
