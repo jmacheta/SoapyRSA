@@ -49,7 +49,10 @@ namespace soapy_rsa {
   X(IQSTREAM_Stop) \
   X(POWER_GetStatus) \
   X(REFTIME_GetCurrentTime) \
-  X(REFTIME_GetTimestampRate)
+  X(REFTIME_GetTimestampRate) \
+  X(TRKGEN_GetHwInstalled) \
+  X(TRKGEN_SetEnable) \
+  X(TRKGEN_SetOutputLevel)
 
 struct Api {
 #define X(name) decltype(&RSA_API::name) name = nullptr;

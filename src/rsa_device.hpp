@@ -3,6 +3,7 @@
 
 #include <SoapySDR/Device.hpp>
 
+#include <chrono>
 #include <cstdint>
 #include <mutex>
 #include <string>
@@ -17,7 +18,10 @@ inline constexpr double kBandwidthPerRate = 5.0 / 7.0; // 40 MHz at 56 MS/s
 inline constexpr double kMaxReference_dbm = 30;
 inline constexpr double kMinReference_dbm = -130;
 inline constexpr double kMaxAttenuator_db = 51; // CONFIG_SetRFAttenuator 0..51 dB, 1 dB steps (RSA500A data sheet; the header gives no range)
-inline constexpr double kPreampMaxReference_dbm = -10; // preamp "auto": on at this reference level and below
+inline constexpr double kPreampMaxReference_dbm = -10; // preamp setting true: on at this reference level and below
+// Tracking generator output level range: the RSA500A data sheet (the vendor header gives none)
+inline constexpr double kTgMinLevel_dbm = -43;
+inline constexpr double kTgMaxLevel_dbm = -3;
 // AGC: attack (+10 dB) at once when the block peak is over -1 dBFS or the ADC is over range. Release when the peak stayed under -16 dBFS for
 // 0.25 s: one step (3..30 dB) that puts that peak at -10 dBFS, so the level settles in a few windows (6 dB per second was too slow on the
 // bench). Attack and release thresholds are 15 dB apart, more than the attack step, so the two do not alternate; a wider gap (-25 dBFS, tried)
@@ -33,14 +37,15 @@ SoapySDR::KwargsList find_devices(SoapySDR::Kwargs const &args);
 
 class RsaDevice final : public SoapySDR::Device {
 public:
-  explicit RsaDevice(SoapySDR::Kwargs const &args); // serial=..., ref_clock=internal|external (alias of the clock source), preamp=auto|on|off
+  explicit RsaDevice(SoapySDR::Kwargs const &args); // serial=..., ref_clock=internal|external (alias of the clock source), preamp=true|false (auto|on|off still accepted)
   ~RsaDevice() override;
 
   std::string getDriverKey() const override { return "rsa"; }
   std::string getHardwareKey() const override { return type_; }
   SoapySDR::Kwargs getHardwareInfo() const override { return {{"serial", serial_}, {"api_version", api_version_}}; }
 
-  size_t getNumChannels(int direction) const override { return direction == SOAPY_SDR_RX ? 1 : 0; }
+  // TX is the tracking generator (CW at the centre frequency), only when the hardware is installed
+  size_t getNumChannels(int direction) const override { return direction == SOAPY_SDR_RX ? 1 : (tg_installed_ ? 1 : 0); }
   bool getFullDuplex(int, size_t) const override { return false; }
 
   std::vector<std::string> getStreamFormats(int direction, size_t channel) const override;
@@ -52,10 +57,11 @@ public:
   int activateStream(SoapySDR::Stream *stream, int flags, long long timeNs, size_t numElems) override;
   int deactivateStream(SoapySDR::Stream *stream, int flags, long long timeNs) override;
   int readStream(SoapySDR::Stream *stream, void *const *buffs, size_t numElems, int &flags, long long &timeNs, long timeoutUs) override;
+  int writeStream(SoapySDR::Stream *stream, void const *const *buffs, size_t numElems, int &flags, long long timeNs, long timeoutUs) override;
 
   std::vector<std::string> listAntennas(int direction, size_t channel) const override;
   void setAntenna(int direction, size_t channel, std::string const &name) override;
-  std::string getAntenna(int, size_t) const override { return "RF"; }
+  std::string getAntenna(int direction, size_t) const override { return direction == SOAPY_SDR_RX ? "RF" : "TG"; }
 
   std::vector<std::string> listGains(int direction, size_t channel) const override;
   void setGain(int direction, size_t channel, std::string const &name, double value) override;
@@ -64,10 +70,10 @@ public:
   void setGainMode(int direction, size_t channel, bool automatic) override;
   bool getGainMode(int direction, size_t channel) const override;
   SoapySDR::Range getGainRange(int direction, size_t channel, std::string const &name) const override;
-  // The overall gain is REF; the base class would distribute it over the elements (REF, PREAMP, ATT)
-  void setGain(int direction, size_t channel, double value) override { setGain(direction, channel, "REF", value); }
-  double getGain(int direction, size_t channel) const override { return getGain(direction, channel, "REF"); }
-  SoapySDR::Range getGainRange(int direction, size_t channel) const override { return getGainRange(direction, channel, "REF"); }
+  // The overall gain is REF (RX) or TG (TX); the base class would distribute it over the elements
+  void setGain(int direction, size_t channel, double value) override { setGain(direction, channel, direction == SOAPY_SDR_RX ? "REF" : "TG", value); }
+  double getGain(int direction, size_t channel) const override { return getGain(direction, channel, direction == SOAPY_SDR_RX ? "REF" : "TG"); }
+  SoapySDR::Range getGainRange(int direction, size_t channel) const override { return getGainRange(direction, channel, direction == SOAPY_SDR_RX ? "REF" : "TG"); }
 
   std::vector<std::string> listClockSources() const override;
   void setClockSource(std::string const &source) override;
@@ -114,6 +120,9 @@ private:
   void stop();
   void apply_gnss();         // GNSS enable, system, antenna power, time alignment: only with GNSS hardware
   void apply_if_streaming(); // a setting changed: the API wants the device stopped for it, so a running stream restarts
+  void apply_tg();           // tracking generator enable and level, applied at once (no restart), only with the hardware
+  void set_tx_active(bool active); // mutex held
+  bool tg_on() const { return tg_enable_ || tx_active_; }
   bool preamp_on() const;
   double ticks_to_ns(uint64_t ticks) const;
   double block_time_ns() const;
@@ -130,7 +139,7 @@ private:
   double center_hz_ = 100e6;
   double rate_ = 14e6;
   double reference_dbm_ = -30;
-  std::string preamp_ = "auto"; // auto | on | off
+  bool preamp_ = true; // true: on at reference level <= kPreampMaxReference_dbm; false: always off
   std::string clock_ = "internal"; // internal | external | gnss
   std::string applied_clock_ = "internal";
   bool gnss_installed_ = false;
@@ -142,6 +151,16 @@ private:
   bool gnss_time_ = false;          // time source gnss
   bool applied_gnss_ = false;
   bool overrange_ = false;       // the last block was over range
+
+  // Tracking generator (TX channel 0): a CW at the shared centre frequency; the TX stream only switches it and discards the samples
+  bool tg_installed_ = false;
+  bool tg_enable_ = false; // setting tg_enable
+  double tg_level_dbm_ = -20;
+  bool tx_open_ = false;
+  bool tx_active_ = false;
+  double tx_rate_ = 1e6; // pacing of writeStream only
+  std::chrono::steady_clock::time_point tx_next_{};
+  char tx_token_ = 0;    // its address is the TX stream handle
 
   bool stream_open_ = false;
   bool cf32_ = false;
@@ -156,6 +175,7 @@ private:
   uint64_t block_ticks_ = 0;
   bool overflow_ = false; // the last block follows lost samples
   bool agc_ = false;
+  bool agc_gain_ignored_logged_ = false; // setGain during the AGC is ignored; logged once per AGC session
   double agc_peak_dbfs_ = -200; // highest block peak since the last AGC step
   double agc_seconds_ = 0;      // stream time since the last AGC step
   void agc_update(bool overrange); // after a new block, mutex held; may restart the stream

@@ -148,6 +148,22 @@ FAKE_STATUS(ALIGN_GetWarmupStatus, bool *value, warmed_up)
 FAKE_STATUS(ALIGN_GetAlignmentNeeded, bool *value, alignment_needed)
 FAKE_STATUS(GNSS_GetHwInstalled, bool *value, gnss_installed)
 FAKE_STATUS(GNSS_GetStatusRxLock, bool *value, gnss_lock)
+FAKE_STATUS(TRKGEN_GetHwInstalled, bool *value, tg_installed)
+
+ReturnStatus TRKGEN_SetEnable(bool enable) {
+  state().calls += "TgEnable ";
+  state().tg_enabled = enable;
+  return noError;
+}
+
+ReturnStatus TRKGEN_SetOutputLevel(double level) {
+  state().calls += "TgLevel ";
+  if(!state().tg_enabled) { // as the real API: the level can only be set while the generator is enabled
+    return errorFailed;
+  }
+  state().tg_level_dbm = level;
+  return noError;
+}
 
 ReturnStatus GNSS_SetEnable(bool enable) {
   state().gnss_enabled = enable;

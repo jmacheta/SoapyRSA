@@ -20,7 +20,7 @@ namespace {
 using namespace RSA_API;
 
 constexpr std::string_view kGain = "REF";
-constexpr std::string_view kPreamp = "PREAMP";
+constexpr std::string_view kTg = "TG";
 constexpr std::string_view kAttenuator = "ATT";
 
 // GNSS_SATSYS by the names of the gnss_system setting
@@ -37,6 +37,17 @@ constexpr Model kModels[] = {{"RSA306", 6.2e9}, {"RSA503", 3e9}, {"RSA505", 3e9}
 double max_frequency_hz(std::string_view type) {
   auto const model = std::ranges::find_if(kModels, [&](Model const &m) { return type.starts_with(m.prefix); });
   return model != std::end(kModels) ? model->max_hz : 7.5e9;
+}
+
+// "true"/"false"; the old preamp values auto and on mean true, off means false
+std::optional<bool> parse_bool(std::string_view value, bool legacy_preamp = false) {
+  if(value == "true" || (legacy_preamp && (value == "auto" || value == "on"))) {
+    return true;
+  }
+  if(value == "false" || (legacy_preamp && value == "off")) {
+    return false;
+  }
+  return std::nullopt;
 }
 
 constexpr double rate_of(int n) { return kBaseRate_Sps / static_cast<double>(1 << n); }
@@ -88,9 +99,10 @@ RsaDevice::RsaDevice(SoapySDR::Kwargs const &args) {
   if(clock_ != "internal" && clock_ != "external") {
     throw std::invalid_argument("RSA: ref_clock must be internal or external");
   }
-  preamp_ = get("preamp", "auto");
-  if(preamp_ != "auto" && preamp_ != "on" && preamp_ != "off") {
-    throw std::invalid_argument("RSA: preamp must be auto, on or off");
+  if(auto const preamp = parse_bool(get("preamp", "true"), true)) {
+    preamp_ = *preamp;
+  } else {
+    SoapySDR_logf(SOAPY_SDR_WARNING, "RSA: preamp=%s is not true or false, ignored", get("preamp", "").c_str());
   }
 
   std::lock_guard open_lock(open_mutex);
@@ -115,6 +127,11 @@ RsaDevice::RsaDevice(SoapySDR::Kwargs const &args) {
     check(api_->REFTIME_GetTimestampRate(&tick_rate_), "REFTIME_GetTimestampRate");
     bool gnss = false;
     gnss_installed_ = api_->GNSS_GetHwInstalled(&gnss) == noError && gnss;
+    bool tg = false;
+    tg_installed_ = api_->TRKGEN_GetHwInstalled(&tg) == noError && tg;
+    if(tg_installed_) {
+      api_->TRKGEN_SetEnable(false); // never transmit unless asked
+    }
   } catch(...) {
     api_->DEVICE_Disconnect();
     throw;
@@ -127,6 +144,9 @@ RsaDevice::~RsaDevice() {
   {
     std::lock_guard lock(mutex_);
     stop();
+    if(tg_installed_) {
+      api_->TRKGEN_SetEnable(false);
+    }
     api_->DEVICE_Disconnect();
   }
   std::lock_guard lock(open_mutex);
@@ -139,7 +159,7 @@ void RsaDevice::check(ReturnStatus status, char const *what) const {
   }
 }
 
-bool RsaDevice::preamp_on() const { return preamp_ == "on" || (preamp_ == "auto" && reference_dbm_ <= kPreampMaxReference_dbm); }
+bool RsaDevice::preamp_on() const { return preamp_ && reference_dbm_ <= kPreampMaxReference_dbm; }
 
 // Settings only change with the device stopped: stop stream, DEVICE_Stop, change, DEVICE_Run, IQSTREAM_Start
 void RsaDevice::stop() {
@@ -201,6 +221,23 @@ void RsaDevice::start() {
   active_reference_dbm_ = reference_dbm_;
 }
 
+// The tracking generator needs no stopped device and no restart (measured: enable and level change while the IQ stream runs, and they
+// survive DEVICE_Stop/Run). The level can only be set while it is enabled, so it follows the enable. A failure is logged.
+void RsaDevice::apply_tg() {
+  if(!tg_installed_) {
+    return;
+  }
+  auto const warn = [&](ReturnStatus status, char const *what) {
+    if(status != noError) {
+      SoapySDR_logf(SOAPY_SDR_WARNING, "RSA %s failed: %s (%d)", what, api_->DEVICE_GetErrorString(status), static_cast<int>(status));
+    }
+  };
+  warn(api_->TRKGEN_SetEnable(tg_on()), "TRKGEN_SetEnable");
+  if(tg_on()) {
+    warn(api_->TRKGEN_SetOutputLevel(tg_level_dbm_), "TRKGEN_SetOutputLevel");
+  }
+}
+
 // Optional hardware: a failure is logged, the stream still starts (the antenna bias stays off unless asked for)
 void RsaDevice::apply_gnss() {
   if(!gnss_installed_) {
@@ -242,7 +279,11 @@ void RsaDevice::apply_if_streaming() {
 std::vector<std::string> RsaDevice::getStreamFormats(int, size_t) const { return {SOAPY_SDR_CS16, SOAPY_SDR_CF32}; }
 
 // fullScale is the int16 value of a signal at the reference level (|x| = 1 in CF32); 32768 until a block told the scale factor
-std::string RsaDevice::getNativeStreamFormat(int, size_t, double &fullScale) const {
+std::string RsaDevice::getNativeStreamFormat(int direction, size_t, double &fullScale) const {
+  if(direction != SOAPY_SDR_RX) {
+    fullScale = 1.0;
+    return SOAPY_SDR_CF32;
+  }
   std::lock_guard lock(mutex_);
   fullScale = 32768;
   if(scale_ > 0) {
@@ -252,8 +293,11 @@ std::string RsaDevice::getNativeStreamFormat(int, size_t, double &fullScale) con
 }
 
 SoapySDR::Stream *RsaDevice::setupStream(int direction, std::string const &format, std::vector<size_t> const &channels, SoapySDR::Kwargs const &) {
-  if(direction != SOAPY_SDR_RX) {
-    throw std::invalid_argument("RSA: RX only");
+  if(direction == SOAPY_SDR_TX && !tg_installed_) {
+    throw std::invalid_argument("RSA: no tracking generator in this analyzer, RX only");
+  }
+  if(direction != SOAPY_SDR_RX && direction != SOAPY_SDR_TX) {
+    throw std::invalid_argument("RSA: direction must be RX or TX");
   }
   if(channels.size() > 1 || (channels.size() == 1 && channels[0] != 0)) {
     throw std::invalid_argument("RSA: one channel (0)");
@@ -262,6 +306,13 @@ SoapySDR::Stream *RsaDevice::setupStream(int direction, std::string const &forma
     throw std::invalid_argument("RSA: stream format " + format + " not supported (CS16, CF32)");
   }
   std::lock_guard lock(mutex_);
+  if(direction == SOAPY_SDR_TX) {
+    if(tx_open_) {
+      throw std::runtime_error("RSA: the TX stream is already open");
+    }
+    tx_open_ = true;
+    return reinterpret_cast<SoapySDR::Stream *>(&tx_token_);
+  }
   if(stream_open_) {
     throw std::runtime_error("RSA: the stream is already open");
   }
@@ -270,30 +321,53 @@ SoapySDR::Stream *RsaDevice::setupStream(int direction, std::string const &forma
   return reinterpret_cast<SoapySDR::Stream *>(this);
 }
 
-void RsaDevice::closeStream(SoapySDR::Stream *) {
+void RsaDevice::closeStream(SoapySDR::Stream *stream) {
   std::lock_guard lock(mutex_);
+  if(stream == reinterpret_cast<SoapySDR::Stream *>(&tx_token_)) {
+    tx_open_ = false;
+    set_tx_active(false);
+    return;
+  }
   stop();
   stream_open_ = false;
 }
 
 size_t RsaDevice::getStreamMTU(SoapySDR::Stream *) const { return 1 << 16; }
 
-int RsaDevice::activateStream(SoapySDR::Stream *, int flags, long long, size_t) {
+// The TX stream (tracking generator) on or off: the output follows tx_active_ or the setting tg_enable
+void RsaDevice::set_tx_active(bool active) {
+  if(tx_active_ == active) {
+    return;
+  }
+  tx_active_ = active;
+  tx_next_ = std::chrono::steady_clock::now();
+  apply_tg();
+}
+
+int RsaDevice::activateStream(SoapySDR::Stream *stream, int flags, long long, size_t) {
   if(flags != 0) {
     return SOAPY_SDR_NOT_SUPPORTED; // no timed start, no burst
   }
   std::lock_guard lock(mutex_);
+  if(stream == reinterpret_cast<SoapySDR::Stream *>(&tx_token_)) {
+    set_tx_active(true);
+    return 0;
+  }
   if(!streaming_) {
     start();
   }
   return 0;
 }
 
-int RsaDevice::deactivateStream(SoapySDR::Stream *, int flags, long long) {
+int RsaDevice::deactivateStream(SoapySDR::Stream *stream, int flags, long long) {
   if(flags != 0) {
     return SOAPY_SDR_NOT_SUPPORTED;
   }
   std::lock_guard lock(mutex_);
+  if(stream == reinterpret_cast<SoapySDR::Stream *>(&tx_token_)) {
+    set_tx_active(false);
+    return 0;
+  }
   stop();
   return 0;
 }
@@ -371,41 +445,82 @@ int RsaDevice::readStream(SoapySDR::Stream *, void *const *buffs, size_t numElem
   }
 }
 
+// The samples are discarded: the tracking generator is a CW at the centre frequency. The call is paced to the sample rate so a host that
+// writes as fast as it can does not spin.
+int RsaDevice::writeStream(SoapySDR::Stream *stream, void const *const *, size_t numElems, int &flags, long long, long) {
+  flags = 0;
+  if(stream != reinterpret_cast<SoapySDR::Stream *>(&tx_token_)) {
+    return SOAPY_SDR_STREAM_ERROR;
+  }
+  std::chrono::steady_clock::time_point until;
+  {
+    std::lock_guard lock(mutex_);
+    if(!tx_active_) {
+      return SOAPY_SDR_STREAM_ERROR;
+    }
+    auto const now = std::chrono::steady_clock::now();
+    tx_next_ = std::max(tx_next_, now - std::chrono::milliseconds(20)); // after a pause do not catch up in a burst
+    tx_next_ += std::chrono::nanoseconds(static_cast<long long>(static_cast<double>(numElems) * 1e9 / tx_rate_));
+    until = tx_next_;
+  }
+  std::this_thread::sleep_until(until);
+  return static_cast<int>(numElems);
+}
+
 // Antenna, gain, frequency, rate
 
-std::vector<std::string> RsaDevice::listAntennas(int direction, size_t) const { return direction == SOAPY_SDR_RX ? std::vector<std::string>{"RF"} : std::vector<std::string>{}; }
+std::vector<std::string> RsaDevice::listAntennas(int direction, size_t) const {
+  return direction == SOAPY_SDR_RX ? std::vector<std::string>{"RF"} : tg_installed_ ? std::vector<std::string>{"TG"} : std::vector<std::string>{};
+}
 
-void RsaDevice::setAntenna(int, size_t, std::string const &name) {
-  if(name != "RF") {
-    SoapySDR_logf(SOAPY_SDR_WARNING, "RSA: no antenna %s (the only one is RF), ignored", name.c_str());
+void RsaDevice::setAntenna(int direction, size_t, std::string const &name) {
+  if(name != (direction == SOAPY_SDR_RX ? "RF" : "TG")) {
+    SoapySDR_logf(SOAPY_SDR_WARNING, "RSA: no antenna %s (the only one is %s), ignored", name.c_str(), direction == SOAPY_SDR_RX ? "RF" : "TG");
   }
 }
 
 // Gain elements. REF is the overall gain: the headroom under the highest reference level, reference level = +30 dBm - gain, with auto
-// attenuation. ATT (the RF attenuator, manual) and PREAMP (on/off) are the two knobs under it for hosts that show sliders.
-std::vector<std::string> RsaDevice::listGains(int, size_t) const { return {std::string(kGain), std::string(kPreamp), std::string(kAttenuator)}; }
+// attenuation. ATT (the RF attenuator, manual, -51..0 dB: a negative gain) is the knob under it for hosts that show sliders. TX: TG, the
+// tracking generator level in dBm.
+std::vector<std::string> RsaDevice::listGains(int direction, size_t) const {
+  if(direction != SOAPY_SDR_RX) {
+    return tg_installed_ ? std::vector<std::string>{std::string(kTg)} : std::vector<std::string>{};
+  }
+  return {std::string(kGain), std::string(kAttenuator)};
+}
 
-void RsaDevice::setGain(int, size_t, std::string const &name, double value) {
+void RsaDevice::setGain(int direction, size_t, std::string const &name, double value) {
   if(!std::isfinite(value)) {
     SoapySDR_logf(SOAPY_SDR_WARNING, "RSA: gain %g ignored", value);
     return;
   }
   std::lock_guard lock(mutex_);
   bool changed = false;
-  if(name == kGain) {
+  if(direction != SOAPY_SDR_RX) {
+    if(!tg_installed_ || name != kTg) {
+      SoapySDR_logf(SOAPY_SDR_WARNING, "RSA: no TX gain element %s, ignored", name.c_str());
+      return;
+    }
+    double const level = std::clamp(value, kTgMinLevel_dbm, kTgMaxLevel_dbm);
+    tg_level_dbm_ = level;
+    apply_tg(); // no restart of the receiver
+  } else if(agc_) {
+    // The AGC owns the gains. SDR++ does not grey the sliders out, so a moved slider must not fight it; SDR++ sets every element again
+    // right after the AGC is turned off.
+    if(!std::exchange(agc_gain_ignored_logged_, true)) {
+      SoapySDR_log(SOAPY_SDR_INFO, "RSA: gain mode is automatic (AGC), setGain ignored until it is turned off");
+    }
+    return;
+  } else if(name == kGain) {
     double const reference = kMaxReference_dbm - std::clamp(value, 0.0, kMaxReference_dbm - kMinReference_dbm);
     changed = reference != reference_dbm_ || !attenuation_auto_;
     reference_dbm_ = reference;
     attenuation_auto_ = true;
   } else if(name == kAttenuator) {
-    double const attenuation = std::round(std::clamp(value, 0.0, kMaxAttenuator_db));
+    double const attenuation = std::round(std::clamp(-value, 0.0, kMaxAttenuator_db)); // the gain is -attenuation
     changed = attenuation != attenuation_db_ || attenuation_auto_;
     attenuation_db_ = attenuation;
     attenuation_auto_ = false;
-  } else if(name == kPreamp) {
-    std::string const preamp = value >= 0.5 ? "on" : "off";
-    changed = preamp != preamp_;
-    preamp_ = preamp;
   } else {
     SoapySDR_logf(SOAPY_SDR_WARNING, "RSA: no gain element %s, ignored", name.c_str());
   }
@@ -414,24 +529,18 @@ void RsaDevice::setGain(int, size_t, std::string const &name, double value) {
   }
 }
 
-// REF is what we set; ATT and PREAMP are read back from the device once it holds our settings
-double RsaDevice::getGain(int, size_t, std::string const &name) const {
+// REF is what we set; ATT is read back from the device once it holds our settings
+double RsaDevice::getGain(int direction, size_t, std::string const &name) const {
   std::lock_guard lock(mutex_);
-  if(name == kAttenuator) {
-    double value = attenuation_auto_ ? 0 : attenuation_db_;
-    if(applied_) {
-      if(api_->CONFIG_GetRFAttenuator(&value) == noError) {
-        value = 0.0 - value; // negative dB in the API (measured: auto attenuation reads -13 at -30 dBm reference level, -51 at +10 dBm)
-      }
-    }
-    return value;
+  if(direction != SOAPY_SDR_RX) {
+    return tg_level_dbm_;
   }
-  if(name == kPreamp) {
-    bool value = preamp_on();
+  if(name == kAttenuator) {
+    double value = attenuation_auto_ ? 0 : -attenuation_db_;
     if(applied_) {
-      api_->CONFIG_GetRFPreampEnable(&value);
+      api_->CONFIG_GetRFAttenuator(&value); // negative dB in the API as in the element (measured: auto attenuation reads -13 at -30 dBm reference level, -51 at +10 dBm)
     }
-    return value ? 1 : 0;
+    return value == 0 ? 0.0 : value; // no -0
   }
   if(name != kGain) {
     SoapySDR_logf(SOAPY_SDR_WARNING, "RSA: no gain element %s", name.c_str());
@@ -439,11 +548,15 @@ double RsaDevice::getGain(int, size_t, std::string const &name) const {
   return kMaxReference_dbm - reference_dbm_;
 }
 
-bool RsaDevice::hasGainMode(int, size_t) const { return true; }
+bool RsaDevice::hasGainMode(int direction, size_t) const { return direction == SOAPY_SDR_RX; }
 
-void RsaDevice::setGainMode(int, size_t, bool automatic) {
+void RsaDevice::setGainMode(int direction, size_t, bool automatic) {
+  if(direction != SOAPY_SDR_RX) {
+    return;
+  }
   std::lock_guard lock(mutex_);
   agc_ = automatic;
+  agc_gain_ignored_logged_ = false;
   agc_peak_dbfs_ = -200;
   agc_seconds_ = 0;
   if(automatic && !attenuation_auto_) { // the AGC moves the reference level: back to auto attenuation
@@ -452,9 +565,9 @@ void RsaDevice::setGainMode(int, size_t, bool automatic) {
   }
 }
 
-bool RsaDevice::getGainMode(int, size_t) const {
+bool RsaDevice::getGainMode(int direction, size_t) const {
   std::lock_guard lock(mutex_);
-  return agc_;
+  return direction == SOAPY_SDR_RX && agc_;
 }
 
 void RsaDevice::agc_update(bool overrange) {
@@ -486,19 +599,19 @@ void RsaDevice::agc_update(bool overrange) {
   }
 }
 
-SoapySDR::Range RsaDevice::getGainRange(int, size_t, std::string const &name) const {
-  if(name == kAttenuator) {
-    return {0, kMaxAttenuator_db, 1};
+SoapySDR::Range RsaDevice::getGainRange(int direction, size_t, std::string const &name) const {
+  if(direction != SOAPY_SDR_RX) {
+    return {kTgMinLevel_dbm, kTgMaxLevel_dbm, 1};
   }
-  if(name == kPreamp) {
-    return {0, 1, 1}; // the API gives no preamp gain: on or off
+  if(name == kAttenuator) {
+    return {-kMaxAttenuator_db, 0, 1};
   }
   return {0, kMaxReference_dbm - kMinReference_dbm, 1};
 }
 
 std::vector<std::string> RsaDevice::listFrequencies(int, size_t) const { return {"RF"}; }
 
-void RsaDevice::setFrequency(int, size_t, std::string const &name, double frequency, SoapySDR::Kwargs const &) {
+void RsaDevice::setFrequency(int direction, size_t, std::string const &name, double frequency, SoapySDR::Kwargs const &) {
   if(name != "RF") {
     SoapySDR_logf(SOAPY_SDR_WARNING, "RSA: no frequency component %s, ignored", name.c_str());
     return;
@@ -512,6 +625,9 @@ void RsaDevice::setFrequency(int, size_t, std::string const &name, double freque
   if(frequency < 9e3 || frequency > max_frequency_hz_) {
     SoapySDR::logf(SOAPY_SDR_WARNING, "RSA: %g Hz is outside 9 kHz to %g Hz, clamped", frequency, max_frequency_hz_);
     frequency = std::clamp(frequency, 9e3, max_frequency_hz_);
+  }
+  if(direction == SOAPY_SDR_TX) {
+    SoapySDR_logf(SOAPY_SDR_INFO, "RSA: the tracking generator follows the centre frequency: TX %g Hz sets the RX centre frequency too", frequency);
   }
   std::lock_guard lock(mutex_);
   if(frequency != center_hz_) {
@@ -536,22 +652,28 @@ std::vector<double> RsaDevice::listSampleRates(int, size_t) const {
 }
 
 // The nearest 56 MS/s / 2^N (Soapy sets the nearest the hardware does)
-void RsaDevice::setSampleRate(int, size_t, double rate) {
+void RsaDevice::setSampleRate(int direction, size_t, double rate) {
+  if(!std::isnormal(rate)) {
+    SoapySDR_logf(SOAPY_SDR_WARNING, "RSA: sample rate %g ignored", rate);
+    return;
+  }
   auto const rates = listSampleRates(SOAPY_SDR_RX, 0);
   auto const nearest = *std::ranges::min_element(rates, {}, [&](double r) { return std::abs(std::log(r / rate)); });
   if(std::abs(nearest - rate) > 1.0) {
     SoapySDR_logf(SOAPY_SDR_WARNING, "RSA: %g S/s is not 56 MS/s / 2^N, using %g S/s", rate, nearest);
   }
   std::lock_guard lock(mutex_);
-  if(nearest != rate_) {
+  if(direction != SOAPY_SDR_RX) { // TX: only the pacing of writeStream
+    tx_rate_ = nearest;
+  } else if(nearest != rate_) {
     rate_ = nearest;
     apply_if_streaming();
   }
 }
 
-double RsaDevice::getSampleRate(int, size_t) const {
+double RsaDevice::getSampleRate(int direction, size_t) const {
   std::lock_guard lock(mutex_);
-  return rate_;
+  return direction == SOAPY_SDR_RX ? rate_ : tx_rate_;
 }
 
 // The API ties the bandwidth to the rate (5/7 of it, pairs of 56e6/2^N): no bandwidth of its own. An empty list tells clients there is
@@ -574,12 +696,20 @@ double RsaDevice::getBandwidth(int, size_t) const {
 SoapySDR::ArgInfoList RsaDevice::getSettingInfo() const {
   SoapySDR::ArgInfo preamp;
   preamp.key = "preamp";
-  preamp.value = "auto";
+  preamp.value = "true";
   preamp.name = "RF preamp";
-  preamp.description = "auto: on at reference level -10 dBm and below (gain 40 dB and more), where it lowers the noise floor by up to 19 dB";
-  preamp.type = SoapySDR::ArgInfo::STRING;
-  preamp.options = {"auto", "on", "off"};
+  preamp.description = "used at reference level -10 dBm and below (gain 40 dB and more), where it lowers the noise floor by up to 19 dB; false: always off";
+  preamp.type = SoapySDR::ArgInfo::BOOL;
   SoapySDR::ArgInfoList list{preamp}; // ref_clock is an alias of the clock source and not listed
+  if(tg_installed_) {
+    SoapySDR::ArgInfo tg;
+    tg.key = "tg_enable";
+    tg.value = "false";
+    tg.name = "Tracking generator output";
+    tg.description = "CW output at the centre frequency, level: TX gain TG (-43 to -3 dBm); also switched by an active TX stream";
+    tg.type = SoapySDR::ArgInfo::BOOL;
+    list.push_back(tg);
+  }
   if(gnss_installed_) {
     SoapySDR::ArgInfo power;
     power.key = "gnss_antenna_power";
@@ -609,8 +739,12 @@ void RsaDevice::writeSetting(std::string const &key, std::string const &value) {
     return;
   }
   std::lock_guard lock(mutex_);
-  if(key == "preamp" && (value == "auto" || value == "on" || value == "off")) {
-    preamp_ = value;
+  if(auto const flag = parse_bool(value, key == "preamp"); key == "preamp" && flag) {
+    preamp_ = *flag;
+  } else if(key == "tg_enable" && tg_installed_ && flag) {
+    tg_enable_ = *flag;
+    apply_tg(); // no restart of the receiver
+    return;
   } else if(key == "gnss_antenna_power" && gnss_installed_ && (value == "true" || value == "false")) {
     gnss_antenna_power_ = value == "true";
   } else if(key == "gnss_system" && gnss_installed_ && std::ranges::contains(kGnssSystems, value, &std::pair<std::string_view, GNSS_SATSYS>::first)) {
@@ -628,7 +762,10 @@ std::string RsaDevice::readSetting(std::string const &key) const {
   }
   std::lock_guard lock(mutex_);
   if(key == "preamp") {
-    return preamp_;
+    return preamp_ ? "true" : "false";
+  }
+  if(key == "tg_enable" && tg_installed_) {
+    return tg_enable_ ? "true" : "false";
   }
   if(key == "gnss_antenna_power" && gnss_installed_) {
     return gnss_antenna_power_ ? "true" : "false";

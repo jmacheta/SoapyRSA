@@ -39,6 +39,9 @@ struct State {
   int gnss_system = 0;
   bool gnss_antenna_power = false;
   bool gnss_time_align = false;
+  bool tg_installed = false;
+  bool tg_enabled = false;
+  double tg_level_dbm = 0;
   double ext_ref_hz = 0; // 0: no reference seen
   bool battery_present = true;
   double battery_percent = 80;

@@ -90,6 +90,9 @@ RSA_API_DLL ReturnStatus GNSS_GetStatusRxLock(bool *lock);
 RSA_API_DLL ReturnStatus POWER_GetStatus(POWER_INFO *powerInfo);
 RSA_API_DLL ReturnStatus REFTIME_GetCurrentTime(time_t *o_timeSec, uint64_t *o_timeNsec, uint64_t *o_timestamp);
 RSA_API_DLL ReturnStatus REFTIME_GetTimestampRate(uint64_t *o_refTimestampRate);
+RSA_API_DLL ReturnStatus TRKGEN_GetHwInstalled(bool *installed);
+RSA_API_DLL ReturnStatus TRKGEN_SetEnable(bool enable);
+RSA_API_DLL ReturnStatus TRKGEN_SetOutputLevel(double leveldBm);
 
 #ifdef __cplusplus
 }

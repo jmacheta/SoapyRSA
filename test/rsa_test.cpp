@@ -3,6 +3,7 @@
 #include <SoapySDR/Logger.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <complex>
 #include <cstdio>
@@ -70,7 +71,7 @@ static void test_rates_gain_frequency() {
   dev->setFrequency(SOAPY_SDR_RX, 0, 1.822388113e-314); // SDR++ 1.2 soapy_source, uninitialised: ignored
   CHECK(dev->getFrequency(SOAPY_SDR_RX, 0) == 7.5e9);
   CHECK(dev->listAntennas(SOAPY_SDR_RX, 0) == std::vector<std::string>{"RF"});
-  CHECK(dev->getNumChannels(SOAPY_SDR_TX) == 0);
+  CHECK(dev->getNumChannels(SOAPY_SDR_TX) == 0); // no tracking generator in the fake by default
 }
 
 static void test_cf32_scale_and_timestamp() {
@@ -148,8 +149,8 @@ static void test_restart_on_setting_change() {
   dev->setGain(SOAPY_SDR_RX, 0, 20); // reference level +10 dBm: preamp auto off
   CHECK(fake::state().calls == "StreamStop Stop CenterFreq AutoAtt RefLevel Preamp Run StreamStart ");
   CHECK(fake::state().reference_dbm == 10 && !fake::state().preamp);
-  dev->writeSetting("preamp", "on");
-  CHECK(fake::state().preamp && dev->readSetting("preamp") == "on");
+  dev->writeSetting("preamp", "true");
+  CHECK(!fake::state().preamp && dev->readSetting("preamp") == "true"); // no forced on: still off at +10 dBm
   dev->writeSetting("ref_clock", "external");
   CHECK(fake::state().ext_ref == 1);
   dev->setSampleRate(SOAPY_SDR_RX, 0, 56e6);
@@ -214,50 +215,188 @@ static void test_agc_and_bandwidth() {
   CHECK(fake::state().reference_dbm == -50); // -30 dBFS for 0.25 s: -20 dB to -50 dBm (the floor), where the peak reads -10 dBFS
 }
 
-// REF, ATT and PREAMP elements: ATT turns auto attenuation off, REF and the AGC turn it back on; the overall gain stays REF
+// REF and ATT elements: ATT is a negative gain (-51..0), turns auto attenuation off; REF and the AGC turn it back on; the overall gain stays REF
 static void test_gain_elements() {
   auto dev = open_device();
-  CHECK((dev->listGains(SOAPY_SDR_RX, 0) == std::vector<std::string>{"REF", "PREAMP", "ATT"}));
-  CHECK(dev->getGainRange(SOAPY_SDR_RX, 0, "ATT").maximum() == 51 && dev->getGainRange(SOAPY_SDR_RX, 0, "PREAMP").maximum() == 1);
+  CHECK((dev->listGains(SOAPY_SDR_RX, 0) == std::vector<std::string>{"REF", "ATT"}));
+  CHECK(dev->getGainRange(SOAPY_SDR_RX, 0, "ATT").minimum() == -51 && dev->getGainRange(SOAPY_SDR_RX, 0, "ATT").maximum() == 0);
   CHECK(dev->getGainRange(SOAPY_SDR_RX, 0).maximum() == 160); // the overall gain is REF, not the sum of the elements
-  dev->setGain(SOAPY_SDR_RX, 0, 40);                          // not distributed over PREAMP and ATT
+  dev->setGain(SOAPY_SDR_RX, 0, 40);
   CHECK(dev->getGain(SOAPY_SDR_RX, 0) == 40 && dev->getGain(SOAPY_SDR_RX, 0, "REF") == 40);
-  CHECK(dev->getGain(SOAPY_SDR_RX, 0, "ATT") == 0 && dev->getGain(SOAPY_SDR_RX, 0, "PREAMP") == 1); // auto preamp: on at -10 dBm
+  CHECK(dev->getGain(SOAPY_SDR_RX, 0, "ATT") == 0);
   auto *stream = dev->setupStream(SOAPY_SDR_RX, SOAPY_SDR_CS16);
   fake::state().signal.assign(4096, std::complex<float>(0, 0));
   dev->activateStream(stream);
   CHECK(fake::state().auto_attenuation);
   fake::state().calls.clear();
-  dev->setGain(SOAPY_SDR_RX, 0, "ATT", 20.4); // restarts, manual attenuation, rounded to the 1 dB step
+  dev->setGain(SOAPY_SDR_RX, 0, "ATT", -20.4); // restarts, manual attenuation, rounded to the 1 dB step
   CHECK(fake::state().calls == "StreamStop Stop CenterFreq AutoAtt RefLevel Att Preamp Run StreamStart ");
   CHECK(!fake::state().auto_attenuation && fake::state().attenuator_db == -20);
-  CHECK(dev->getGain(SOAPY_SDR_RX, 0, "ATT") == 20); // read back from the device
+  CHECK(dev->getGain(SOAPY_SDR_RX, 0, "ATT") == -20); // read back from the device, same sign
   dev->setGain(SOAPY_SDR_RX, 0, 60);
-  CHECK(dev->getGain(SOAPY_SDR_RX, 0, "ATT") == 13); // auto attenuation: what the device chose, in positive dB
-  dev->setGain(SOAPY_SDR_RX, 0, "ATT", 20);
-  dev->setGain(SOAPY_SDR_RX, 0, "ATT", 99);
+  CHECK(dev->getGain(SOAPY_SDR_RX, 0, "ATT") == -13); // auto attenuation: what the device chose
+  dev->setGain(SOAPY_SDR_RX, 0, "ATT", -20);
+  dev->setGain(SOAPY_SDR_RX, 0, "ATT", -99);
   CHECK(fake::state().attenuator_db == -51);
+  dev->setGain(SOAPY_SDR_RX, 0, "ATT", 10); // a positive gain is no attenuation
+  CHECK(fake::state().attenuator_db == 0 && dev->getGain(SOAPY_SDR_RX, 0, "ATT") == 0);
+  dev->setGain(SOAPY_SDR_RX, 0, "ATT", -51);
   fake::state().calls.clear();
-  dev->setGain(SOAPY_SDR_RX, 0, "ATT", 51); // unchanged: no restart
+  dev->setGain(SOAPY_SDR_RX, 0, "ATT", -51); // unchanged: no restart
   CHECK(fake::state().calls.empty());
-  dev->setGain(SOAPY_SDR_RX, 0, "PREAMP", 0);
-  CHECK(!fake::state().preamp && dev->readSetting("preamp") == "off" && dev->getGain(SOAPY_SDR_RX, 0, "PREAMP") == 0);
-  CHECK(!fake::state().auto_attenuation); // PREAMP leaves ATT alone
-  dev->setGain(SOAPY_SDR_RX, 0, "PREAMP", 1);
-  CHECK(fake::state().preamp && dev->readSetting("preamp") == "on");
   dev->setGain(SOAPY_SDR_RX, 0, 40); // REF: back to auto attenuation, even at the same level
   CHECK(fake::state().auto_attenuation);
-  dev->setGain(SOAPY_SDR_RX, 0, "ATT", 10);
+  dev->setGain(SOAPY_SDR_RX, 0, "ATT", -10);
   CHECK(!fake::state().auto_attenuation);
   dev->setGainMode(SOAPY_SDR_RX, 0, true); // the AGC: back to auto attenuation
   CHECK(fake::state().auto_attenuation);
   dev->setGainMode(SOAPY_SDR_RX, 0, false);
-  dev->setGain(SOAPY_SDR_RX, 0, "ATT", 10);
+  dev->setGain(SOAPY_SDR_RX, 0, "ATT", -10);
   CHECK(!fake::state().auto_attenuation);
   dev->setGain(SOAPY_SDR_RX, 0, "NOPE", 3); // no throw
+  dev->setGain(SOAPY_SDR_RX, 0, "PREAMP", 1); // gone
   dev->setGain(SOAPY_SDR_RX, 0, "ATT", std::nan(""));
   CHECK(fake::state().attenuator_db == -10);
   dev->closeStream(stream);
+}
+
+// The preamp setting is a bool; auto/on/off stay accepted; true means on at reference level <= -10 dBm, false always off
+static void test_preamp_setting() {
+  auto dev = open_device();
+  auto const info = dev->getSettingInfo();
+  CHECK(info.size() == 1 && info[0].key == "preamp" && info[0].type == SoapySDR::ArgInfo::BOOL && info[0].value == "true" && info[0].name == "RF preamp");
+  CHECK(dev->readSetting("preamp") == "true");
+  auto *stream = dev->setupStream(SOAPY_SDR_RX, SOAPY_SDR_CS16);
+  fake::state().signal.assign(4096, std::complex<float>(0, 0));
+  dev->setGain(SOAPY_SDR_RX, 0, 60);
+  dev->activateStream(stream);
+  CHECK(fake::state().preamp);
+  dev->setGain(SOAPY_SDR_RX, 0, 20); // reference level +10 dBm
+  CHECK(!fake::state().preamp);
+  dev->setGain(SOAPY_SDR_RX, 0, 60);
+  dev->writeSetting("preamp", "false");
+  CHECK(!fake::state().preamp && dev->readSetting("preamp") == "false");
+  dev->writeSetting("preamp", "true");
+  CHECK(fake::state().preamp && dev->readSetting("preamp") == "true");
+  dev->writeSetting("preamp", "off");
+  CHECK(!fake::state().preamp && dev->readSetting("preamp") == "false");
+  dev->writeSetting("preamp", "on");
+  CHECK(fake::state().preamp && dev->readSetting("preamp") == "true");
+  dev->writeSetting("preamp", "off");
+  dev->writeSetting("preamp", "auto");
+  CHECK(fake::state().preamp);
+  dev->writeSetting("preamp", "maybe"); // ignored, no throw
+  CHECK(dev->readSetting("preamp") == "true");
+  dev->closeStream(stream);
+  dev.reset();
+  fake::reset();
+  RsaDevice off({{"preamp", "off"}});
+  CHECK(off.readSetting("preamp") == "false");
+}
+
+// The AGC owns the gains: setGain is ignored while the gain mode is automatic, and works again right after it is turned off
+static void test_agc_ignores_setgain() {
+  auto dev = open_device();
+  dev->setGain(SOAPY_SDR_RX, 0, 60);
+  dev->setGainMode(SOAPY_SDR_RX, 0, true);
+  dev->setGain(SOAPY_SDR_RX, 0, 20);
+  dev->setGain(SOAPY_SDR_RX, 0, "REF", 20);
+  dev->setGain(SOAPY_SDR_RX, 0, "ATT", -30);
+  CHECK(dev->getGain(SOAPY_SDR_RX, 0) == 60 && dev->getGain(SOAPY_SDR_RX, 0, "ATT") == 0);
+  dev->setGainMode(SOAPY_SDR_RX, 0, false); // SDR++ then sets every element again
+  dev->setGain(SOAPY_SDR_RX, 0, "REF", 20);
+  dev->setGain(SOAPY_SDR_RX, 0, "ATT", -30);
+  CHECK(dev->getGain(SOAPY_SDR_RX, 0) == 20 && dev->getGain(SOAPY_SDR_RX, 0, "ATT") == -30);
+}
+
+// Tracking generator as TX channel 0
+static void test_tracking_generator() {
+  auto none = open_device(); // no hardware in the fake by default
+  CHECK(none->getNumChannels(SOAPY_SDR_TX) == 0 && none->listGains(SOAPY_SDR_TX, 0).empty() && none->getSettingInfo().size() == 1);
+  none->writeSetting("tg_enable", "true"); // ignored
+  CHECK(!fake::state().tg_enabled);
+  bool threw = false;
+  try {
+    none->setupStream(SOAPY_SDR_TX, SOAPY_SDR_CF32);
+  } catch(std::invalid_argument const &) {
+    threw = true;
+  }
+  CHECK(threw);
+  none.reset();
+
+  fake::reset();
+  fake::state().tg_installed = true;
+  fake::state().tg_enabled = true; // left on by someone: off at open
+  std::unique_ptr<SoapySDR::Device> dev = std::make_unique<RsaDevice>(SoapySDR::Kwargs{});
+  CHECK(!fake::state().tg_enabled);
+  CHECK(dev->getNumChannels(SOAPY_SDR_TX) == 1 && dev->listAntennas(SOAPY_SDR_TX, 0) == std::vector<std::string>{"TG"} && dev->getAntenna(SOAPY_SDR_TX, 0) == "TG");
+  CHECK(dev->listGains(SOAPY_SDR_TX, 0) == std::vector<std::string>{"TG"});
+  auto const range = dev->getGainRange(SOAPY_SDR_TX, 0, "TG");
+  CHECK(range.minimum() == -43 && range.maximum() == -3);
+  CHECK(!dev->hasGainMode(SOAPY_SDR_TX, 0));
+  auto const info = dev->getSettingInfo();
+  CHECK(info.size() == 2 && info[1].key == "tg_enable" && info[1].type == SoapySDR::ArgInfo::BOOL && info[1].name == "Tracking generator output");
+  CHECK(dev->readSetting("tg_enable") == "false");
+
+  // frequency: shared with RX
+  dev->setFrequency(SOAPY_SDR_TX, 0, 2427e6);
+  CHECK(dev->getFrequency(SOAPY_SDR_RX, 0) == 2427e6 && dev->getFrequency(SOAPY_SDR_TX, 0) == 2427e6);
+  dev->setFrequency(SOAPY_SDR_RX, 0, 868e6);
+  CHECK(dev->getFrequency(SOAPY_SDR_TX, 0) == 868e6);
+
+  // level
+  dev->setGain(SOAPY_SDR_TX, 0, -20);
+  CHECK(dev->getGain(SOAPY_SDR_TX, 0) == -20 && dev->getGain(SOAPY_SDR_TX, 0, "TG") == -20);
+  dev->setGain(SOAPY_SDR_TX, 0, 10);
+  CHECK(dev->getGain(SOAPY_SDR_TX, 0) == -3);
+  dev->setGain(SOAPY_SDR_TX, 0, "TG", -100);
+  CHECK(dev->getGain(SOAPY_SDR_TX, 0) == -43);
+  dev->setGain(SOAPY_SDR_TX, 0, "TG", -20);
+  dev->setGain(SOAPY_SDR_TX, 0, "NOPE", 0); // no throw
+  dev->setGain(SOAPY_SDR_TX, 0, std::nan(""));
+  CHECK(dev->getGain(SOAPY_SDR_TX, 0) == -20);
+
+  // a TX stream while RX streams: the generator follows activate/deactivate, RX keeps running
+  auto *rx = dev->setupStream(SOAPY_SDR_RX, SOAPY_SDR_CS16);
+  fake::state().signal.assign(4096, std::complex<float>(0, 0));
+  dev->activateStream(rx);
+  CHECK(!fake::state().tg_enabled);
+  auto *tx = dev->setupStream(SOAPY_SDR_TX, SOAPY_SDR_CF32);
+  CHECK(!fake::state().tg_enabled); // nothing before activate
+  fake::state().calls.clear();
+  dev->activateStream(tx);
+  CHECK(fake::state().tg_enabled && fake::state().tg_level_dbm == -20 && fake::state().running);
+  CHECK(fake::state().calls == "TgEnable TgLevel "); // no restart of the receiver
+  dev->setGain(SOAPY_SDR_TX, 0, -25); // live
+  CHECK(fake::state().tg_level_dbm == -25 && fake::state().calls.find("Stop") == std::string::npos);
+  dev->setGain(SOAPY_SDR_TX, 0, -20);
+  dev->setSampleRate(SOAPY_SDR_TX, 0, 1e6);
+  std::vector<std::complex<float>> samples(1000);
+  void const *buffs[] = {samples.data()};
+  int flags = 0;
+  auto const begin = std::chrono::steady_clock::now();
+  for(int i = 0; i < 5; ++i) {
+    CHECK(dev->writeStream(tx, buffs, samples.size(), flags, 0, 100000) == 1000);
+  }
+  CHECK(std::chrono::steady_clock::now() - begin >= std::chrono::milliseconds(4)); // 5 x 1000 samples at 1 MS/s: paced to 5 ms
+  dev->deactivateStream(tx);
+  CHECK(!fake::state().tg_enabled && fake::state().running);
+  CHECK(dev->writeStream(tx, buffs, samples.size(), flags, 0, 1000) == SOAPY_SDR_STREAM_ERROR);
+  dev->activateStream(tx);
+  CHECK(fake::state().tg_enabled);
+  dev->closeStream(tx);
+  CHECK(!fake::state().tg_enabled);
+
+  // tg_enable for hosts without a TX stream
+  dev->writeSetting("tg_enable", "true");
+  CHECK(fake::state().tg_enabled && dev->readSetting("tg_enable") == "true");
+  dev->writeSetting("tg_enable", "false");
+  CHECK(!fake::state().tg_enabled);
+  dev->writeSetting("tg_enable", "bogus"); // ignored
+  dev->writeSetting("tg_enable", "true");
+  dev->closeStream(rx);
+  dev.reset(); // off at close
+  CHECK(!fake::state().tg_enabled);
 }
 
 static void test_clock_source_and_time() {
@@ -394,6 +533,9 @@ int main() {
   test_one_device_and_disconnect();
   test_agc_and_bandwidth();
   test_gain_elements();
+  test_preamp_setting();
+  test_agc_ignores_setgain();
+  test_tracking_generator();
   test_clock_source_and_time();
   test_gnss_optional();
   test_hardware_time();
