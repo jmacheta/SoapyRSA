@@ -19,7 +19,7 @@ clamp frequencies, return `error: ...` from a failed sensor read. Every new entr
 The API allows one device per process, and connecting costs seconds, so the connection outlives the device: `Holder` in
 `src/rsa_device.cpp` connects lazily and disconnects 30 s after the last device closes. The API wants the device stopped
 for every setting change, so setters call `apply_if_streaming` to restart a running stream. All API calls run under
-`mutex_`, because hosts change settings from another thread than the one reading the stream. Never call
+`mutex`, because hosts change settings from another thread than the one reading the stream. Never call
 `ALIGN_RunAlignment` ([why](../rsa507a.md#the-vendor-library)).
 
 ## Settings convention for SDR++

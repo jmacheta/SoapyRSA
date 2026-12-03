@@ -54,7 +54,7 @@ TEST(RsaDevice, RefusesApi2) {
   fresh();
   fake::state().api_version = "2.0.0096";
   auto const loaded = load_api();
-  EXPECT_TRUE(!loaded && loaded.error().find("2.0.0096") != std::string::npos);
+  EXPECT_TRUE(!loaded.has_value() && loaded.error().find("2.0.0096") != std::string::npos);
   fresh();
   EXPECT_TRUE(load_api().has_value());
 }

@@ -1,6 +1,8 @@
 #include "soapy_rsa_private/library.hpp"
 
-#include <SoapySDR/Logger.hpp>
+#include <expected>
+#include <string>
+#include <string_view>
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -8,11 +10,14 @@
 #endif
 #include <windows.h>
 
+#include <SoapySDR/Logger.h>
+#include <SoapySDR/Logger.hpp>
+
+#include <format>
 #include <system_error>
 #else
 #include <dlfcn.h>
-
-#include <cstdlib>
+#include <stdlib.h> // NOLINT(modernize-deprecated-headers,hicpp-deprecated-headers): POSIX declares setenv here, not in <cstdlib>
 #endif
 
 namespace soapy_rsa {
@@ -39,8 +44,7 @@ void *find_symbol(LibraryHandle handle, char const *name) {
 }
 
 std::expected<void, std::string> check_api_version(std::string_view version) {
-  SoapySDR_logf(SOAPY_SDR_INFO, "RSA API %.*s (the Windows API versions are not verified: no check of the IQ stream rate)",
-                static_cast<int>(version.size()), version.data());
+  SoapySDR::log(SOAPY_SDR_INFO, std::format("RSA API {} (the Windows API versions are not verified: no check of the IQ stream rate)", version));
   return {};
 }
 
@@ -58,6 +62,7 @@ std::expected<LibraryHandle, std::string> open_library(std::string const &path) 
   std::string const cyusb = path.substr(0, path.rfind('/') + 1) + "libcyusb_shared.so";
   dlopen("libstdc++.so.6", RTLD_NOW | RTLD_GLOBAL); // cyusb needs its typeinfo; a host that loads modules RTLD_LOCAL (python) has none global
   dlopen("libusb-1.0.so.0", RTLD_NOW | RTLD_GLOBAL);
+  // NOLINTBEGIN(concurrency-mt-unsafe): dlerror keeps its message per thread in glibc and musl, so it is thread safe there
   if(dlopen(cyusb.c_str(), RTLD_NOW | RTLD_GLOBAL) == nullptr) {
     return std::unexpected(dlerror());
   }
@@ -65,6 +70,7 @@ std::expected<LibraryHandle, std::string> open_library(std::string const &path) 
   if(handle == nullptr) {
     return std::unexpected(dlerror());
   }
+  // NOLINTEND(concurrency-mt-unsafe)
   return handle;
 }
 

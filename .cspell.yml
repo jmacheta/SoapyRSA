@@ -60,6 +60,7 @@ words:
 - glonass
 - gnuc
 - gqrx
+- hicpp
 - ibuffovflow
 - ifdef
 - ifndef
@@ -85,7 +86,11 @@ words:
 - msvc
 - multiarch
 - nolint
+- nolintbegin
+- nolintend
+- nolintnextline
 - nonsticky
+- nullptr
 - oapy
 - obuff
 - obuffovflow

@@ -1,6 +1,8 @@
-#include <SoapySDR/Registry.hpp>
-
 #include "soapy_rsa/rsa_device.hpp"
+
+#include <SoapySDR/Registry.hpp>
+#include <SoapySDR/Types.hpp>
+#include <SoapySDR/Version.h>
 
 namespace {
 

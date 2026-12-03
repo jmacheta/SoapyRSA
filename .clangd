@@ -40,11 +40,15 @@ Diagnostics:
       readability-magic-numbers.IgnoreBitFieldsWidths: true
       readability-magic-numbers.IgnoreTypeAliases: true
       readability-magic-numbers.IgnoreUserDefinedLiterals: true
-      readability-magic-numbers.IgnoredIntegerValues: "0;1;2;3;4;8;16;32;64;128;255;256;512;1024;2048;4096;8192;16384;32768;65535;65536"
-      readability-magic-numbers.IgnoredFloatingPointValues: "0.0;1.0;0.5;100.0"
+      # Powers of two, SI prefixes (k, M, G, m) and the dB factors (10 log10 of a power, 20 log10 of an amplitude) are not magic
+      readability-magic-numbers.IgnoredIntegerValues: "0;1;2;3;4;8;10;16;20;32;64;100;128;255;256;512;1000;1024;2048;4096;8192;16384;32767;32768;65535;65536;1000000;1000000000"
+      readability-magic-numbers.IgnoredFloatingPointValues: "0.0;0.5;1.0;10.0;20.0;100.0;1e-3;1e3;1e6;1e9"
 
       readability-braces-around-statements.ShortStatementLines: 0
       readability-function-cognitive-complexity.Threshold: 30
+
+      # The SoapySDR::Device overrides take (int direction, size_t channel, ...): flag only adjacent parameters of the same type
+      bugprone-easily-swappable-parameters.ModelImplicitConversions: false
 
       readability-implicit-bool-conversion.UseUpperCaseLiteralSuffix: true
       readability-implicit-bool-conversion.AllowLogicalOperatorConversion: true
@@ -56,7 +60,7 @@ Diagnostics:
       readability-identifier-length.MinimumVariableNameLength: 3
       readability-identifier-length.MinimumParameterNameLength: 3
       readability-identifier-length.MinimumLoopCounterNameLength: 1
-      readability-identifier-length.IgnoredVariableNames: "^(ec|id|ip|ok)$"
+      readability-identifier-length.IgnoredVariableNames: "^(ec|id|ip|ok|it)$"
       readability-identifier-length.IgnoredParameterNames: "^(ec|id|ip|ok)$"
 
       readability-identifier-naming.DefaultCase: lower_case
