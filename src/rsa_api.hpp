@@ -1,0 +1,55 @@
+// The RSA API 1.0.0014 functions SoapyRSA uses, resolved at run time (see README.md: why the library is not linked).
+#pragma once
+
+#include <expected>
+#include <string>
+#include <vector>
+
+#include "RSA_API.h"
+
+namespace soapy_rsa {
+
+#define SOAPY_RSA_FUNCTIONS(X) \
+  X(CONFIG_Preset) \
+  X(CONFIG_SetCenterFreq) \
+  X(CONFIG_SetFrequencyReferenceSource) \
+  X(CONFIG_SetRFPreampEnable) \
+  X(CONFIG_SetReferenceLevel) \
+  X(DEVICE_Connect) \
+  X(DEVICE_Disconnect) \
+  X(DEVICE_GetAPIVersion) \
+  X(DEVICE_GetErrorString) \
+  X(DEVICE_Run) \
+  X(DEVICE_Search) \
+  X(DEVICE_Stop) \
+  X(IQSTREAM_ClearAcqStatus) \
+  X(IQSTREAM_GetAcqParameters) \
+  X(IQSTREAM_GetIQData) \
+  X(IQSTREAM_GetIQDataBufferSize) \
+  X(IQSTREAM_SetAcqBandwidth) \
+  X(IQSTREAM_SetIQDataBufferSize) \
+  X(IQSTREAM_SetOutputConfiguration) \
+  X(IQSTREAM_Start) \
+  X(IQSTREAM_Stop) \
+  X(REFTIME_GetTimestampRate)
+
+struct Api {
+#define X(name) decltype(&RSA_API::name) name = nullptr;
+  SOAPY_RSA_FUNCTIONS(X)
+#undef X
+};
+
+// Opens the library and checks the API version (1.x only); api() does it once.
+std::expected<Api, std::string> load_api();
+
+// Loaded once; a failure (library missing, symbol missing, API 2.x) is kept and returned on every call.
+std::expected<Api const *, std::string> api();
+
+struct FoundDevice {
+  int id;
+  std::string serial;
+  std::string type;
+};
+std::expected<std::vector<FoundDevice>, std::string> search();
+
+} // namespace soapy_rsa
