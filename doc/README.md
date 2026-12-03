@@ -1,18 +1,10 @@
 # SoapyRSA documentation
 
-SoapyRSA is a SoapySDR module that makes a Tektronix RSA507A (and the other RSA500A/600A/306 analyzers) an RX SDR.
+If you want to use the analyzer from a host application, start with the [user guide](user_guide.md): it takes you from
+the Tektronix library to a running stream and explains how the device behaves once it streams. What the hardware and
+the vendor library do that their documentation does not say, and what was measured on the bench, is in
+[rsa507a.md](rsa507a.md).
 
-## For users
-
-- [user_guide.md](user_guide.md): installing, the Tektronix library and where it is looked for, GQRX, GNU Radio, SDR++,
-  Python, the Soapy API mapping, connect and keep-alive, limits.
-- [rsa507a.md](rsa507a.md): what the hardware and the vendor API do, and what was measured.
-
-## For developers
-
-- [development/architecture.md](development/architecture.md): layout, the module and the loader, the platform split,
-  what does not throw.
-- [development/building_and_testing.md](development/building_and_testing.md): presets, finding the Tektronix library,
-  unit tests, Windows cross-compile, install, CI.
-- [development/coding_style.md](development/coding_style.md): formatting, naming, static analysis, spell check, Markdown rules.
-- [development/documentation.md](development/documentation.md): file headers, comments, which document says what.
+If you want to change the module, read the [architecture](development/architecture.md) before touching the code and
+[building and testing](development/building_and_testing.md) to build it. The [coding style](development/coding_style.md)
+and the rules for [comments and documents](development/documentation.md) apply before every commit.

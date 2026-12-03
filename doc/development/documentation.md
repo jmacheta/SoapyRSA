@@ -1,38 +1,43 @@
 # Comments, file headers and documents
 
-This document covers how code is commented, which files carry a header, and which document holds what. The short form
-is in [AGENTS.md](../../AGENTS.md).
+## Code
 
-## File headers
+The interface header `src/include/soapy_rsa/rsa_device.hpp` opens with a Doxygen `@file` block whose `@brief` and
+description state its role, and its declarations use `///` comments. Doxygen is never run, because the module publishes
+no API, so the markup only has to read well in an editor. Private headers under `src/include_private/` and the sources
+carry no `@file` block, but they may open with a plain `//` or `/** ... */` comment when a design reason is worth
+keeping, as `rsa_api.hpp` and `library.hpp` do. All headers use `#ifndef` guards, and the project license is
+`LICENSE.txt` (BSL-1.0).
 
-- The public header `src/include/soapy_rsa/rsa_device.hpp` starts with a Doxygen `@file` block with `@brief` and a
-  description of its role. The module has no installed headers, so there are no `${PROJECT_...}` license placeholders (the
-  border router substitutes them when it installs headers). The license is `LICENSE.txt` (BSL-1.0).
-- Private headers (`src/include_private/**`) and sources do not carry the `@file` block. They may start with a plain
-  `//` or `/** ... */` comment when a design rationale is worth recording (see `rsa_api.hpp`, `library.hpp`).
-- Headers use `#ifndef` include guards.
+A comment explains why the code does what it does, and in this module the why is often a quirk of the vendor API or a
+number from the bench. Such a fact has one owner. The design of a mechanism, such as the AGC thresholds and the reasons
+for them, belongs in the comment next to its constants; a measurement belongs in [rsa507a.md](../rsa507a.md) with the
+unit, the API version and the date, and the code comment states the number it relies on without retelling the
+experiment. Name documents by their path (`doc/user_guide.md`) rather than writing "see README".
 
-## Comments
+## Documents
 
-- Public declarations use `///` Doxygen comments. Doxygen is not run in this repository (the module has no API
-  documentation to publish), so the markup only has to read well in an editor.
-- Comments say why, not what: the API quirks and the measured numbers behind a constant (the AGC thresholds in
-  `rsa_device.hpp`, the preamp threshold, the never-ALIGN rule) stay next to the code. When a comment states a measured fact,
-  also keep it in [rsa507a.md](../rsa507a.md).
-- Do not leave `see README` pointers: documents are named by path (`doc/user_guide.md`).
+Each fact is written once, in the document that owns it, and every other place links there. The user guide owns what a
+user sees: installation, hosts, settings and limits. A change to a setting, a mapping or a limit therefore updates
+`doc/user_guide.md` in the same commit, and anything not tried on the bench is marked as such, with the list of what was
+never verified kept in `doc/rsa507a.md`. Build and configure rules belong to `development/building_and_testing.md`, the
+reasons behind the code to `development/architecture.md`. `AGENTS.md` only maps tasks to documents, so a rule for agents
+goes into one of these documents and the table points to it.
 
-## Which document says what
+## Writing
 
-- `README.md`: what it is, a quick start, where the documents are.
-- `doc/user_guide.md`: everything a user needs: install, the Tektronix library, hosts, settings, limits.
-- `doc/rsa507a.md`: hardware and vendor API facts and measurements, with the unit, API version and date.
-- `doc/development/*`: layout, build and test, style, this document.
-- `AGENTS.md` is a table of contents only. A rule goes into one of the documents above and `AGENTS.md` points to it.
+The reader is an engineer who wants to use or extend the driver, and the text should read like a colleague explaining it
+at the bench. Start a section with the problem it solves, so that each new mechanism arrives because the reader has just
+asked for it, and let each paragraph follow from the one before. An outline turned into one paragraph per bullet reads
+as a checklist, and so does a list of bold terms followed by fragments.
 
-When behavior visible to a user changes (a setting, a mapping, a limit), update `doc/user_guide.md` in the same change.
-Mark what was not tested on the bench.
+Write full sentences in the order a person would say them aloud, with the real actor as the subject: the module, the
+analyzer, the host or you. Join related ideas with a colon, "while", "so" or "which" instead of stringing short
+sentences that all open the same way, and vary their length. An explanation added at the end of a sentence goes after
+an em dash. Explain a mechanism concretely, with the call, the number and the consequence, and leave out what an
+engineer already knows, such as how SoapySDR finds plugins in general.
 
-## Related
-
-- Style and Markdown rules: [coding_style.md](coding_style.md)
-- Layout: [architecture.md](architecture.md)
+Never mention the document itself, write no summary at the end and no "Related" footer, and do not phrase anything
+relative to an earlier version of the code or the text. Tables are for reference listings (settings, sensors, presets,
+options, paths, layout); explanations and comparisons are prose. Use few headings and make each one name a real topic,
+so that no section is two sentences long.

@@ -1,119 +1,110 @@
 # Building and testing
 
-This document describes how to build, test and install the module, how the Tektronix library is found, and how the
-Windows build is checked. The rules in short form are in [AGENTS.md](../../AGENTS.md).
-
-## Prerequisites
-
-- CMake 3.25 or newer, Ninja, a C++23 compiler (GCC 13 or newer, Clang 17 or newer, MSVC 2022).
-- SoapySDR 0.8 development files (`libsoapysdr-dev`), found with `find_package(SoapySDR CONFIG)`. On Windows use vcpkg
-  `soapysdr`.
-- The Tektronix RSA API **header** (`RSA_API.h`) for the module. It is not redistributable and is not in the repository.
-  The unit tests need no SDK: they use their own fake.
-- Network access at configure time for the first fetch of googletest by CPM. The sources are cached in `.cpm-cache`.
+The module needs CMake 3.25 or newer, Ninja and a C++23 compiler (GCC 13, Clang 17, MSVC 2022 or newer), since the code
+uses `std::expected`, `std::format` and `std::jthread`. It builds against the SoapySDR 0.8 development files
+(`libsoapysdr-dev`, or vcpkg `soapysdr` on Windows), found with `find_package(SoapySDR CONFIG)`, and against the
+Tektronix header `RSA_API.h`, which is not redistributable and therefore not in the repository. The unit tests need
+neither the SDK nor hardware, because they run against their own fake. The first configure fetches googletest through
+CPM, which needs network access once; the sources are then cached in `.cpm-cache`.
 
 ## Presets
 
-Build and test through `CMakePresets.json`. The everyday flow on Linux with the SDK installed:
+Everything builds through `CMakePresets.json`. With the SDK installed, the everyday flow on Linux is
 
     cmake --preset native-linux
     cmake --build --preset native-linux-debug
     ctest --preset native-linux
 
-or in one step: `cmake --workflow --preset native-linux`. Presets:
+or the same in one step, `cmake --workflow --preset native-linux`. Each configure preset has its own Ninja Multi-Config
+build directory, `build/<preset>`, holding Debug and Release:
 
-- `native-linux` - the module and the unit tests.
-- `native-linux-tests` - the unit tests only (`SOAPY_RSA_MODULE=OFF`), no SDK needed; this is what CI runs.
-- `native-linux-asan` - the unit tests under AddressSanitizer and UndefinedBehaviorSanitizer.
-- `x86_64-w64-mingw32` - cross-compile of the module for Windows, see below.
+| Configure preset | Builds | Build presets | Workflow |
+| --- | --- | --- | --- |
+| `native-linux` | the module and the unit tests | `native-linux-debug`, `native-linux-release` | yes |
+| `native-linux-tests` | the unit tests only (`SOAPY_RSA_MODULE=OFF`), no SDK needed | `native-linux-tests-debug` | yes |
+| `native-linux-asan` | the unit tests under AddressSanitizer and UndefinedBehaviorSanitizer | `native-linux-asan-debug` | yes |
+| `x86_64-w64-mingw32` | the module cross-compiled for Windows, no tests | `x86_64-w64-mingw32-release` | no |
 
-There is no ThreadSanitizer preset: the fake RSA API keeps its call log in a plain string that the connection thread and
-the test read without a lock, so TSan reports that test-side race in `KeepAlive`. Fix the fake before adding one.
+Debug builds add `-D_GLIBCXX_ASSERTIONS` (the libstdc++ bounds checks on `std::span` and `std::vector`),
+`-fstack-protector-strong` and `-ftrivial-auto-var-init=pattern` through `CMAKE_CXX_FLAGS_DEBUG`; keep them out of
+Release. There is no ThreadSanitizer preset, because the fake keeps its call log in a plain string that the connection
+thread and the test read without a lock, and TSan reports that test-side race in `KeepAlive`. Fix the fake before adding
+one.
 
-Debug configurations define `_GLIBCXX_ASSERTIONS` (libstdc++ bounds checks on `std::span`, `std::vector`),
-`-fstack-protector-strong` and `-ftrivial-auto-var-init=pattern` through `CMAKE_CXX_FLAGS_DEBUG`; keep them in Debug only.
+Three options control what the build produces:
 
-Options: `SOAPY_RSA_MODULE` (build the module, default ON), `SOAPY_RSA_TESTS` (default ON at top level),
-`SOAPY_RSA_INSTALL` (default ON).
+| Option | Default | Effect |
+| --- | --- | --- |
+| `SOAPY_RSA_MODULE` | `ON` | build the module; it needs the vendor header |
+| `SOAPY_RSA_TESTS` | `ON` when SoapyRSA is the top-level project | configure the unit tests |
+| `SOAPY_RSA_INSTALL` | `ON` | configure the install target |
 
 ## Finding the Tektronix library
 
-`cmake/FindRSA_API.cmake` finds the header and the library file (`libRSA_API.so` or `RSA_API.dll`; it is a file, not a
-link input). Nothing is linked: the path found is compiled in as `SOAPY_RSA_LIBRARY`, the default of the run-time search
-(see [the user guide](../user_guide.md#the-tektronix-library) for the override by `SOAPY_RSA_API_LIBRARY` and `rsa_library`).
+`cmake/FindRSA_API.cmake` looks for the header and for the library file, `libRSA_API.so` or `RSA_API.dll`. The library
+is a file rather than a link input: nothing is linked, and the path found is compiled in as `SOAPY_RSA_LIBRARY`, the
+default that the [run-time overrides](../user_guide.md#the-tektronix-library) replace. The first hit wins:
 
-Order of the search, the first hit wins:
+1. the cache variables `RSA_API_INCLUDE_DIR` and `RSA_API_LIBRARY`, when you set them (they are never overwritten);
+2. `RSA_API_ROOT`, as a cache or an environment variable: the SDK folder, or a prefix with `include` and `lib`;
+3. the default locations:
 
-1. cache variables `RSA_API_INCLUDE_DIR` and `RSA_API_LIBRARY`, when set (never overwritten);
-2. `RSA_API_ROOT`, as a cache variable or an environment variable: the SDK folder, or a prefix with `include` and `lib`;
-3. default locations. Linux: `/usr/local`, `/usr/local/lib/rsa_api*`, `/opt/Tektronix/RSA_API`, `/opt/tektronix`,
-   `/opt/rsa_api`, `/usr`. Windows: `C:/Tektronix/RSA_API` (`include`, `lib/x64`) and the same under `Program Files`.
+| OS | Locations |
+| --- | --- |
+| Linux | `/usr/local`, `/usr/local/lib/rsa_api*`, `/usr/local/include/rsa_api*`, `/opt/Tektronix/RSA_API*`, `/opt/tektronix`, `/opt/tektronix/rsa_api*`, `/opt/rsa_api*`, `/usr`; libraries under `lib`, `lib64`, `lib/x86_64-linux-gnu` or the folder itself |
+| Windows | `C:/Tektronix/RSA_API`, `C:/Program Files/Tektronix/RSA_API`, `C:/Program Files (x86)/Tektronix/RSA_API`; libraries under `lib/x64`, `lib/x86` or `lib` |
 
-Examples:
+For example:
 
     cmake --preset native-linux -DRSA_API_ROOT=$HOME/Downloads/RSA_API-1.0.0014
     cmake --preset native-linux -DRSA_API_INCLUDE_DIR=/usr/local/include -DRSA_API_LIBRARY=/usr/local/lib/libRSA_API.so
 
 ## Unit tests
 
-- Google Test, fetched by CPM (`cmake/requirements.cmake`, the same as the border router). The tests are in
-  `tests/unit_tests/ut_rsa_device.cpp`, one `TEST(RsaDevice, ...)` per area.
-- The code under test is the module sources compiled with `SOAPY_RSA_FAKE`: the function table points to the fake of
-  `tests/fake_rsa`, which streams a synthetic signal and records the calls. Each test starts with `fresh()`.
-- New behavior needs a new or extended test. What the real library does differently from the fake is in
-  [rsa507a.md](../rsa507a.md): hardware behavior that the fake cannot show must be said to be untested on the bench.
+The tests in `tests/unit_tests/ut_rsa_device.cpp` use Google Test, fetched by CPM (`cmake/requirements.cmake`), with
+one `TEST(RsaDevice, ...)` per area. They compile the module sources with `SOAPY_RSA_FAKE`, which points the function
+table to the fake in `tests/fake_rsa`; the fake streams a synthetic signal and records the calls, and each test starts
+with `fresh()`. New behavior needs a new or extended test. The fake cannot show what the real library does differently,
+which [rsa507a.md](../rsa507a.md) records, so say when hardware behavior was not tested on the bench.
 
 ## Windows
 
-The code supports Windows (`RSA_API.dll`, no cyusb or libusb preloads, `LoadLibraryExW`). The Windows API version rule is
-permissive and **unverified**. Two ways to build:
+The Windows code path loads `RSA_API.dll` without the Linux preloads, and its API version rule is permissive because no
+Windows version has been verified. CI builds the unit tests with MSVC and vcpkg `soapysdr`
+(`.github/workflows/ci.yml`); the module itself builds the same way once the SDK is installed:
 
-- MSVC with vcpkg `soapysdr` (CI does this, see `.github/workflows/ci.yml`):
+    cmake -B build -DCMAKE_TOOLCHAIN_FILE=%VCPKG_ROOT%/scripts/buildsystems/vcpkg.cmake -DRSA_API_ROOT=C:/Tektronix/RSA_API
 
-        cmake -B build -DCMAKE_TOOLCHAIN_FILE=%VCPKG_ROOT%/scripts/buildsystems/vcpkg.cmake -DRSA_API_ROOT=C:/Tektronix/RSA_API
+From Linux, a MinGW-w64 cross-compile checks that the module compiles and links for Windows, although its binaries are
+never run. SoapySDR is not packaged for MinGW, so first build it into a prefix from its tag `soapy-sdr-0.8.1` with the
+toolchain file `cmake/toolchain-x86_64-w64-mingw32.cmake` and `-DENABLE_PYTHON=OFF -DENABLE_APPS=OFF
+-DENABLE_TESTS=OFF` (plus `-DCMAKE_POLICY_VERSION_MINIMUM=3.5` with CMake 4). The Linux `RSA_API.h` handles `_WIN32`,
+so it serves for the cross build:
 
-- MinGW-w64 cross-compile from Linux (a compile and link check only; the binaries are not run). SoapySDR for Windows is
-  not packaged for MinGW, so build it into a prefix first from the tag `soapy-sdr-0.8.1` with the toolchain file
-  `cmake/toolchain-x86_64-w64-mingw32.cmake` (`-DCMAKE_POLICY_VERSION_MINIMUM=3.5` for CMake 4, `-DENABLE_PYTHON=OFF
-  -DENABLE_APPS=OFF -DENABLE_TESTS=OFF`). The Linux `RSA_API.h` compiles for it (the header handles `_WIN32`):
+    cmake --preset x86_64-w64-mingw32 -DCMAKE_PREFIX_PATH=<soapy prefix> -DSoapySDR_DIR=<soapy prefix>/cmake \
+          -DRSA_API_INCLUDE_DIR=/usr/local/include -DRSA_API_LIBRARY=C:/Tektronix/RSA_API/lib/x64/RSA_API.dll
+    cmake --build --preset x86_64-w64-mingw32-release
 
-        cmake --preset x86_64-w64-mingw32 -DCMAKE_PREFIX_PATH=<soapy prefix> -DSoapySDR_DIR=<soapy prefix>/cmake \
-              -DRSA_API_INCLUDE_DIR=/usr/local/include -DRSA_API_LIBRARY=C:/Tektronix/RSA_API/lib/x64/RSA_API.dll
-        cmake --build --preset x86_64-w64-mingw32-release
+The resulting DLL has no import of `RSA_API.dll`, since the module loads it at run time.
 
-  The DLL has no import of `RSA_API.dll`: it is loaded at run time.
+## Install and hardware test
 
-## Install
-
-`cmake --install <build-dir> --prefix <prefix>` installs the module into the SoapySDR module directory under the prefix
-(`SOAPY_SDR_MODULE_UTIL` decides the path: `lib/SoapySDR/modules<ABI>`), and the documentation into
-`share/doc/SoapyRSA`. There is no exported CMake package: nothing links the module. Try an install without touching the
-system:
+`cmake --install <build-dir> --config Release --prefix <prefix>` installs the module where `SOAPY_SDR_MODULE_UTIL` puts
+it, and the documentation and `LICENSE.txt` into `share/doc/SoapyRSA`; the [user
+guide](../user_guide.md#installing-the-module) has the paths and how SoapySDR finds them. There is no exported CMake
+package, because nothing links the module. A scratch prefix keeps the system untouched while you try a build on the
+hardware:
 
     cmake --install build/native-linux --config Release --prefix /tmp/soapyrsa
-    SOAPY_SDR_PLUGIN_PATH=/tmp/soapyrsa/lib/SoapySDR/modules0.8 SoapySDRUtil --find=driver=rsa
+    timeout -s KILL 60 env SOAPY_SDR_PLUGIN_PATH=/tmp/soapyrsa/lib/SoapySDR/modules0.8 SoapySDRUtil --probe=driver=rsa
 
-## Version
+Before such a run, check that no other process, such as an open SDR++ or a script, holds the analyzer. Always cap the
+run with `timeout -s KILL`, because the vendor library can hang and ignore SIGTERM.
 
-`VERSION.txt` holds the version. `cmake/versioning.cmake` appends the git state (`0.1.0-<hash>` style, `+dirty` without
-git) and the result is compiled in as `SOAPY_RSA_VERSION` and used as the module version.
+## Version and CI
 
-## Hardware test
-
-With an analyzer connected, after an install to a scratch prefix as above:
-
-    pgrep -a 'sdrpp|embenet-sniffer|run.py'    # nothing else may hold the analyzer
-    timeout -s KILL 60 env SOAPY_SDR_PLUGIN_PATH=... SoapySDRUtil --probe=driver=rsa
-
-Always cap runs with `timeout -s KILL` (the vendor API can hang and ignore SIGTERM).
-
-## CI
-
-`.github/workflows/ci.yml` builds and tests on Linux (`native-linux-tests` and the ASan preset, no SDK) and builds the unit
-tests with MSVC and vcpkg `soapysdr` on Windows. The module itself needs the vendor header, which is not redistributable,
-so CI does not build it. The workflow has not been run yet.
-
-## Related
-
-- Coding style and the format commands: [coding_style.md](coding_style.md)
-- Layout: [architecture.md](architecture.md)
+`VERSION.txt` holds the version, and `cmake/versioning.cmake` appends the git state against the tag `v<version>`: a
+build six commits past `v0.1.0` is `0.1.0+6-g<hash>`, and one with local changes or without git gets `+dirty`. The
+result is compiled in as `SOAPY_RSA_VERSION` and reported as the module version. `.github/workflows/ci.yml` runs the
+`native-linux-tests` and `native-linux-asan` workflows on Linux and builds and runs the unit tests with MSVC and vcpkg
+`soapysdr` on Windows. It never builds the module, because the vendor header cannot be redistributed.
