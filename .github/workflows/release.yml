@@ -56,7 +56,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
-      archive: soapy_rsa-${{ needs.validate.outputs.version }}-linux-x86_64-ubuntu24.04.zip
+      archive: soapy_rsa-${{ needs.validate.outputs.version }}-linux-x86_64-ubuntu24.04
     steps:
       - name: 📥 Checkout repository
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
@@ -72,14 +72,12 @@ jobs:
           cmake --build --preset native-linux-release
           cmake --install build/native-linux --config Release --prefix stage
 
-      - name: 📦 Archive
-        run: cd stage && zip -r "../${archive}" .
-
+      # The artifact's zip is the release archive (the release job downloads it without unpacking)
       - name: ⬆️ Upload archive
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: soapy_rsa-linux
-          path: ${{ env.archive }}
+          name: ${{ env.archive }}
+          path: stage/
           if-no-files-found: error
 
   windows:
@@ -88,7 +86,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 30
     env:
-      archive: soapy_rsa-${{ needs.validate.outputs.version }}-windows-x64.zip
+      archive: soapy_rsa-${{ needs.validate.outputs.version }}-windows-x64
     steps:
       - name: 📥 Checkout repository
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
@@ -108,14 +106,11 @@ jobs:
           cmake --build build --config Release
           cmake --install build --config Release --prefix stage
 
-      - name: 📦 Archive
-        run: Compress-Archive -Path stage/* -DestinationPath $env:archive
-
       - name: ⬆️ Upload archive
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: soapy_rsa-windows
-          path: ${{ env.archive }}
+          name: ${{ env.archive }}
+          path: stage/
           if-no-files-found: error
 
   release:
