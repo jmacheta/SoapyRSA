@@ -25,13 +25,23 @@ Rules no tool checks:
   as a bare condition;
 - a `NOLINT`, `NOLINTNEXTLINE` or `NOLINTBEGIN` names its check and gives the reason in the same comment. It is for code
   that follows an outside interface (the vendor C API, SoapySDR, POSIX) or a false positive, not for a finding that a
-  rewrite would fix.
+  rewrite would fix;
+- the top-level `CMakeLists.txt` holds only `project`, options, `include` and `add_subdirectory`; headers go through
+  `target_sources` `FILE_SET`, never `target_include_directories`; the language standard comes from
+  `target_compile_features`; target names are snake_case; CMake variables have no leading `_`;
+- the user-facing build (`src/`) defines only the module's targets; helper targets for tests live in `tests/`.
 
 ## Documentation
 
-A function documented in a header gets a Doxygen `/** */` block: the brief, then the `@param` lines, then `@return`
-and `@throws` where they apply, with an empty ` *` line between these sections. Every other comment, including general notes in a header, is a plain `//` comment or a block of them. Match
-the style of the existing documents. Each fact has one owner:
+Every function except the `SoapySDR::Device` overrides gets a Doxygen `/** */` block: the brief, then the `@param`
+lines, then `@return` and `@throws` where they apply, with an empty ` *` line between these sections. Every other
+comment, including general notes in a header, is a plain `//` comment or a block of them. Header comments document the
+API and never refer to files in `doc/`; documents describe behavior. Comments and documents state only what the code,
+presets and tool configurations do not make obvious, and never walk through what a test does. Status columns in tables
+use ✅ and ❌. Match the style of the existing documents. Each fact has one owner:
+
+- `README.md` covers getting the vendor library, building, installing and first use; behavior and error handling go in
+  the user guide, and the license section is at most two paragraphs of at most three sentences;
 
 - user-visible behavior (settings, limits) goes in `doc/user_guide.md`, updated in the same commit as the code;
 - hardware and vendor-library behavior goes in `doc/rsa507a.md`, a tested library version in its table, without dates
