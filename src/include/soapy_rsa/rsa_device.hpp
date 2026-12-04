@@ -1,9 +1,6 @@
 /**
  * @file
- * @brief SoapySDR::Device for a Tektronix RSA500A/300 series analyzer: one RX channel of IQ, the tracking generator as TX.
- *
- * The module has no API for applications (they reach it through SoapySDR::Device::make). This header is the interface between the module,
- * its unit tests and the private loader; it is not installed. The mapping and the limits are in doc/user_guide.md.
+ * @brief SoapySDR::Device for a Tektronix RSA306/500A analyzer: RX IQ, the tracking generator as TX.
  */
 
 #ifndef SOAPY_RSA_RSA_DEVICE_HPP
@@ -44,7 +41,7 @@ struct Link {
   uint64_t tick_rate_hz = 0;
 };
 
-// The settings that name one of a few choices (their names for SoapySDR are in rsa_device.cpp)
+// Choice settings; their SoapySDR names are in rsa_device.cpp
 enum class ClockSource : uint8_t { internal, external, gnss }; // external: the 10 MHz input
 enum class TimeSource : uint8_t { internal, gnss };            // gnss aligns the reference time to the GNSS 1PPS
 enum class GnssSystem : uint8_t { gps_glonass, gps_beidou, gps, glonass, beidou };
@@ -63,11 +60,12 @@ void set_keep_alive(std::chrono::milliseconds idle);
 void drop_connection();
 
 /**
- * Lists the analyzers the vendor library finds (the held one from memory, without a search).
+ * Lists the analyzers the vendor library finds; the held one comes from memory.
  *
- * @param args the find arguments: serial filters, rsa_library selects the vendor library on the first call of the process
+ * @param args serial filters; rsa_library selects the vendor library on the first call of the process
  *
- * @return {"driver": "rsa", "serial": ..., "type": ..., "label": ...} for each analyzer; empty (logged once) when the library is not usable
+ * @return {"driver": "rsa", "serial": ..., "type": ..., "label": ...} per analyzer; when the library fails to load, one entry labelled
+ *    "vendor library not loaded" (the reason is logged once)
  */
 [[nodiscard]] SoapySDR::KwargsList find_devices(SoapySDR::Kwargs const &args);
 
@@ -76,8 +74,8 @@ public:
   /**
    * Claims the analyzer; the connection is made by the first call that needs the hardware.
    *
-   * @param args serial=..., ref_clock=internal|external (alias of the clock source), preamp=true|false (auto|on|off still accepted),
-   *    rsa_library=... (doc/user_guide.md)
+   * @param args serial=..., ref_clock=internal|external (the clock source), preamp=true|false (also auto|on|off), rsa_library=<path of
+   *    the vendor library>
    *
    * @throws std::runtime_error when the library is not usable, no analyzer matches, or a device already exists in this process
    * @throws std::invalid_argument when ref_clock is not internal or external
@@ -123,7 +121,7 @@ public:
   void setGainMode(int direction, size_t channel, bool automatic) override;
   [[nodiscard]] bool getGainMode(int direction, size_t channel) const override;
   [[nodiscard]] SoapySDR::Range getGainRange(int direction, size_t channel, std::string const &name) const override;
-  // The overall gain is REF (RX) or TG (TX); the base class would distribute it over the elements
+  // The overall gain is REF (RX) or TG (TX)
   void setGain(int direction, size_t channel, double value) override;
   [[nodiscard]] double getGain(int direction, size_t channel) const override;
   [[nodiscard]] SoapySDR::Range getGainRange(int direction, size_t channel) const override;
@@ -170,14 +168,13 @@ public:
   // NOLINTEND(readability-identifier-naming)
 
 private:
-  // What the user asked for. start() applies all of it with the device stopped; the tracking generator is applied at once (apply_tg()).
-  // The defaults are in settings_from().
+  // What the user asked for, with the defaults of settings_from(). start() applies it with the device stopped, apply_tg() at once.
   struct Settings {
     double center_hz = 0;
     double rate_sps = 0;
     double reference_dbm = 0;
     bool preamp = true;           // on at reference level <= preamp_max_reference_dbm; false: always off
-    bool attenuation_auto = true; // setting att_auto: the API picks the attenuator for the reference level; ATT is then kept, not applied
+    bool attenuation_auto = true; // setting att_auto: the API picks the attenuator; ATT applies when it is false
     double attenuation_db = 0;    // the manual attenuation (ATT), applied when att_auto is false
     ClockSource clock = ClockSource::internal;
     TimeSource time = TimeSource::internal;
@@ -232,34 +229,140 @@ private:
     bool overrange = false;       // since the stream started
   };
 
-  // The defaults with the device arguments (ref_clock, preamp); throws std::invalid_argument for a bad ref_clock
+  // The member functions below run with mutex held, except settings_from.
+
+  /**
+   * Parses the device arguments over the defaults.
+   *
+   * @param args the device arguments (ref_clock, preamp)
+   *
+   * @return the settings
+   *
+   * @throws std::invalid_argument when ref_clock is not internal or external
+   */
   [[nodiscard]] static Settings settings_from(SoapySDR::Kwargs const &args);
-  // Everything answered from static knowledge needs no connection; the first call that touches the API connects (connect()).
-  void connect() const;                       // mutex held; throws
-  [[nodiscard]] bool try_connect() const;     // mutex held; connects, false (logged) when that fails
-  [[nodiscard]] bool is_tg_available() const; // mutex held; connects, false (logged) when that fails or the unit has no tracking generator
+
+  /**
+   * Connects to the claimed analyzer unless connected.
+   *
+   * @throws std::runtime_error when the connection fails
+   */
+  void connect() const;
+
+  /**
+   * Connects to the claimed analyzer unless connected.
+   *
+   * @return whether it is connected; a failure is logged
+   */
+  [[nodiscard]] bool try_connect() const;
+
+  /**
+   * Connects and checks for the tracking generator.
+   *
+   * @return whether the analyzer is connected and has a tracking generator; a failure is logged
+   */
+  [[nodiscard]] bool is_tg_available() const;
+
+  /** @return whether the connected analyzer has the GNSS receiver */
   [[nodiscard]] bool is_gnss_installed() const;
+
+  /** @return whether the connected analyzer has the tracking generator */
   [[nodiscard]] bool is_tg_installed() const;
+
+  /** @return the rate of the timestamp counter: from the connection, else the nominal 112 MHz */
   [[nodiscard]] uint64_t tick_rate_hz() const;
+
+  /** @return the clock sources the hardware offers */
   [[nodiscard]] std::vector<ClockSource> clock_sources() const;
+
+  /** @return the time sources the hardware offers; none without GNSS */
   [[nodiscard]] std::vector<TimeSource> time_sources() const;
-  // all under mutex (the API is not documented thread safe; the caller changes settings from another thread than the reader)
-  void start(RxStream &stream); // the open RX stream
+
+  /**
+   * Applies all settings with the device stopped, then runs the device and starts the IQ stream.
+   *
+   * @param stream the open RX stream, marked running
+   *
+   * @throws std::runtime_error when the API refuses a setting or the start
+   */
+  void start(RxStream &stream);
+
+  /** Stops the IQ stream and the device. */
   void stop();
+
+  /** @return whether an RX stream is running */
   [[nodiscard]] bool is_streaming() const;
-  void apply_gnss();               // GNSS enable, system, antenna power, time alignment: only with GNSS hardware
-  void apply_if_streaming();       // a setting changed: the API wants the device stopped for it, so a running stream restarts
-  void apply_tg();                 // tracking generator enable and level, applied at once (no restart), only with the hardware
-  void set_tx_active(bool active); // mutex held
+
+  /** Applies GNSS enable, satellite system, antenna power and time alignment; only with the GNSS hardware. */
+  void apply_gnss();
+
+  /** Restarts a running stream so that the API applies a changed setting. */
+  void apply_if_streaming();
+
+  /** Applies tracking generator enable and level at once, without a restart; only with the hardware. */
+  void apply_tg();
+
+  /**
+   * Switches the TX stream, and with it the tracking generator.
+   *
+   * @param active whether the TX stream is active
+   */
+  void set_tx_active(bool active);
+
+  /** @return whether the tracking generator output is wanted: the setting tg_enable or an active TX stream */
   [[nodiscard]] bool is_tg_on() const;
+
+  /** @return whether the preamp is on at the current reference level */
   [[nodiscard]] bool is_preamp_on() const;
+
+  /**
+   * Converts the timestamp counter to time.
+   *
+   * @param ticks a counter value
+   *
+   * @return the time in ns
+   */
   [[nodiscard]] long long ticks_to_ns(uint64_t ticks) const;
+
+  /** @return the time of the first unread pair of the last block in ns */
   [[nodiscard]] long long block_time_ns() const;
-  [[nodiscard]] bool fetch_block();                     // the next IQ block, if one is ready
-  void agc_update(Agc &state);                          // after a new block; may restart the stream
-  void check(int status, char const *what) const;       // throws on an error status
-  void warn_failed(int status, char const *what) const; // logs an error status
-  [[nodiscard]] SoapySDR::Stream *rx_handle();          // a stream handle is opaque to SoapySDR: the address of the stream state the device owns
+
+  /**
+   * Fetches the next IQ block into block, if one is ready.
+   *
+   * @return false when the API call fails (logged)
+   */
+  [[nodiscard]] bool fetch_block();
+
+  /**
+   * Steps the reference level from the peak of the new block; may restart the stream.
+   *
+   * @param state the AGC state
+   */
+  void agc_update(Agc &state);
+
+  /**
+   * Throws on an error status of the API.
+   *
+   * @param status the returned status
+   * @param what the call, for the message
+   *
+   * @throws std::runtime_error when status is an error
+   */
+  void check(int status, char const *what) const;
+
+  /**
+   * Logs an error status of the API.
+   *
+   * @param status the returned status
+   * @param what the call, for the message
+   */
+  void warn_failed(int status, char const *what) const;
+
+  /** @return the handle of the RX stream: the address of its state */
+  [[nodiscard]] SoapySDR::Stream *rx_handle();
+
+  /** @return the handle of the TX stream: the address of its state */
   [[nodiscard]] SoapySDR::Stream *tx_handle();
 
   // Fixed for the life of the device. The order matters: the analyzer is claimed last, when nothing else of the constructor can throw.

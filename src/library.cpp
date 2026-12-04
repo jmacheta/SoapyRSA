@@ -3,6 +3,7 @@
 #include <expected>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -31,8 +32,9 @@ std::expected<LibraryHandle, std::string> open_library(std::string const &path) 
   }
   std::wstring wide(static_cast<size_t>(length), L'\0');
   MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, wide.data(), length);
-  // LOAD_WITH_ALTERED_SEARCH_PATH: the dependencies of the DLL are looked up next to it (needs an absolute path)
-  LibraryHandle handle = reinterpret_cast<LibraryHandle>(LoadLibraryExW(wide.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH));
+  // LOAD_WITH_ALTERED_SEARCH_PATH looks up the dependencies next to the DLL; it needs a path, a bare name uses the standard search
+  bool const has_folder = path.find_first_of("/\\") != std::string::npos;
+  LibraryHandle handle = reinterpret_cast<LibraryHandle>(LoadLibraryExW(wide.c_str(), nullptr, has_folder ? LOAD_WITH_ALTERED_SEARCH_PATH : 0));
   if(handle == nullptr) {
     return std::unexpected(path + ": " + std::system_category().message(static_cast<int>(GetLastError())));
   }
@@ -42,6 +44,8 @@ std::expected<LibraryHandle, std::string> open_library(std::string const &path) 
 void *find_symbol(LibraryHandle handle, char const *name) {
   return reinterpret_cast<void *>(GetProcAddress(reinterpret_cast<HMODULE>(handle), name));
 }
+
+std::vector<std::string> default_library_paths() { return {"RSA_API.dll", "C:/Tektronix/RSA_API/lib/x64/RSA_API.dll"}; }
 
 std::expected<void, std::string> check_api_version(std::string_view version) {
   SoapySDR::log(SOAPY_SDR_INFO, std::format("RSA API {} (the Windows API versions are not verified: no check of the IQ stream rate)", version));
@@ -75,6 +79,8 @@ std::expected<LibraryHandle, std::string> open_library(std::string const &path) 
 }
 
 void *find_symbol(LibraryHandle handle, char const *name) { return dlsym(handle, name); }
+
+std::vector<std::string> default_library_paths() { return {"libRSA_API.so", "/usr/local/lib/libRSA_API.so"}; }
 
 std::expected<void, std::string> check_api_version(std::string_view version) {
   // RSA API 2.0.0096 delivers every IQ block twice (2.03x the reported rate, XFER_DISCONTINUITY on each): refuse it

@@ -23,27 +23,17 @@
         {
             "name": "native-linux",
             "displayName": "Linux native",
-            "description": "Native Linux build: the module (needs the vendor header) and the unit tests",
+            "description": "Native Linux build: the module and the unit tests (no Tektronix SDK needed)",
             "inherits": "common",
             "cacheVariables": {
                 "CMAKE_CXX_COMPILER": "g++"
             }
         },
         {
-            "name": "native-linux-tests",
-            "displayName": "Linux native, tests only",
-            "description": "Unit tests against the fake RSA API; needs no Tektronix SDK (used by CI)",
-            "inherits": "common",
-            "cacheVariables": {
-                "CMAKE_CXX_COMPILER": "g++",
-                "SOAPY_RSA_MODULE": "OFF"
-            }
-        },
-        {
             "name": "native-linux-asan",
             "displayName": "[Sanitize] Linux native (ASan+UBSan)",
             "description": "Unit tests instrumented with AddressSanitizer and UndefinedBehaviorSanitizer",
-            "inherits": "native-linux-tests",
+            "inherits": "native-linux",
             "cacheVariables": {
                 "CMAKE_CXX_FLAGS": "-fsanitize=address,undefined -fno-sanitize-recover=all -g -O1",
                 "CMAKE_EXE_LINKER_FLAGS": "-fsanitize=address,undefined"
@@ -53,7 +43,7 @@
             "name": "native-linux-tsan",
             "displayName": "[Sanitize] Linux native (TSan)",
             "description": "Unit tests instrumented with ThreadSanitizer (the reader and settings threads, the keep-alive thread)",
-            "inherits": "native-linux-tests",
+            "inherits": "native-linux",
             "cacheVariables": {
                 "CMAKE_CXX_FLAGS": "-fsanitize=thread -g -O1",
                 "CMAKE_EXE_LINKER_FLAGS": "-fsanitize=thread"
@@ -62,7 +52,7 @@
         {
             "name": "x86_64-w64-mingw32",
             "displayName": "Windows x86_64 (cross, MinGW-w64)",
-            "description": "Cross-compile the module for Windows. Needs SoapySDR for MinGW in CMAKE_PREFIX_PATH and RSA_API_ROOT (header, DLL). Tests are not run (Windows binaries)",
+            "description": "Cross-compile the module for Windows, without the tests. Needs SoapySDR for MinGW in CMAKE_PREFIX_PATH",
             "inherits": "common",
             "toolchainFile": "${sourceDir}/cmake/toolchain-x86_64-w64-mingw32.cmake",
             "cacheVariables": {
@@ -82,12 +72,6 @@
             "displayName": "all [Release]",
             "configurePreset": "native-linux",
             "configuration": "Release"
-        },
-        {
-            "name": "native-linux-tests-debug",
-            "displayName": "all [Debug]",
-            "configurePreset": "native-linux-tests",
-            "configuration": "Debug"
         },
         {
             "name": "native-linux-asan-debug",
@@ -113,19 +97,6 @@
             "name": "native-linux",
             "displayName": "Run Tests [Debug]",
             "configurePreset": "native-linux",
-            "configuration": "Debug",
-            "output": {
-                "outputOnFailure": true
-            },
-            "execution": {
-                "noTestsAction": "error",
-                "stopOnFailure": true
-            }
-        },
-        {
-            "name": "native-linux-tests",
-            "displayName": "Run Tests [Debug]",
-            "configurePreset": "native-linux-tests",
             "configuration": "Debug",
             "output": {
                 "outputOnFailure": true
@@ -178,24 +149,6 @@
                 {
                     "type": "test",
                     "name": "native-linux"
-                }
-            ]
-        },
-        {
-            "name": "native-linux-tests",
-            "displayName": "Linux native, tests only (no SDK): configure, build [Debug], test",
-            "steps": [
-                {
-                    "type": "configure",
-                    "name": "native-linux-tests"
-                },
-                {
-                    "type": "build",
-                    "name": "native-linux-tests-debug"
-                },
-                {
-                    "type": "test",
-                    "name": "native-linux-tests"
                 }
             ]
         },

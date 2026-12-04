@@ -40,7 +40,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        preset: [native-linux-tests, native-linux-asan, native-linux-tsan]
+        preset: [native-linux, native-linux-asan, native-linux-tsan]
     steps:
       - name: 📥 Checkout repository
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
@@ -50,7 +50,6 @@ jobs:
       - name: 🔧 Install SoapySDR
         run: sudo apt-get update && sudo apt-get install -y ninja-build libsoapysdr-dev
 
-      # The module itself needs the vendor RSA_API.h (not redistributable): CI builds and runs the unit tests only
       - name: 🔨 Configure, build, test
         uses: lukka/run-cmake@5d55ea7949e25f69f0ecb516d8d572297e03a956 # v10.9
         with:
@@ -72,7 +71,7 @@ jobs:
       - name: 🔨 Configure
         run: >
           cmake -B build -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake"
-          -DVCPKG_TARGET_TRIPLET=x64-windows -DSOAPY_RSA_MODULE=OFF
+          -DVCPKG_TARGET_TRIPLET=x64-windows
 
       - name: 🔨 Build
         run: cmake --build build --config Debug

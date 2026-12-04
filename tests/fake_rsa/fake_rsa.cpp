@@ -2,8 +2,8 @@
 #include <cmath>
 #include <cstring>
 
-#include "RSA_API.h"
 #include "fake_rsa.hpp"
+#include "soapy_rsa_private/rsa_api_declarations.hpp"
 
 namespace fake_rsa {
 

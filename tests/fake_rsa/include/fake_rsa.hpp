@@ -52,11 +52,16 @@ struct State {
   size_t position = 0; // next sample of `signal`
 };
 
+/** @return the state of the fake, shared by all its functions */
 State &state();
+
+/** Puts the state back to its defaults. */
 void reset();
 
-// The keep-alive thread of the module disconnects under this lock; a test that reads the state while that thread may run takes a copy
+/** @return the lock under which the module's keep-alive thread disconnects */
 std::mutex &mutex();
+
+/** @return a copy of the state, taken under mutex() */
 State snapshot();
 
 } // namespace fake_rsa

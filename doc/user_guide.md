@@ -9,10 +9,13 @@ The device has one RX channel (antenna `RF`) and, on units with a tracking gener
 tunes from 9 kHz to the model's limit: 3 GHz (RSA503A, RSA505A), 6.2 GHz (RSA306), 7.5 GHz (RSA507A and unknown models),
 13.6 GHz (RSA513A), 18 GHz (RSA518A).
 
-The vendor library is loaded at run time from the first of: the device argument `rsa_library=<path>`, the environment
-variable `SOAPY_RSA_API_LIBRARY`, the path found at build time. It is loaded once per process. If loading fails, `find`
-returns nothing and `SoapySDRUtil --find=driver=rsa -v` shows the reason. The library writes a `Tektronix/` calibration
-cache into the process's current directory.
+The vendor library is loaded at run time from the device argument `rsa_library=<path>`, else the environment variable
+`SOAPY_RSA_API_LIBRARY`, else the first that loads of `libRSA_API.so` / `RSA_API.dll` (the system's library search) and
+`/usr/local/lib/libRSA_API.so` / `C:\Tektronix\RSA_API\lib\x64\RSA_API.dll`. It is loaded once per process. If loading
+fails, `find` returns one entry labelled `Tektronix RSA: vendor library not loaded`, so GUI hosts (SDR++, GQRX) show it
+in their device list; opening it fails with the reason (SDR++ writes it to its log, GQRX shows it in a dialog), and
+`SoapySDRUtil --find=driver=rsa` logs it. The library writes a `Tektronix/` calibration cache into the process's current
+directory.
 
 ## Gain is a reference level
 

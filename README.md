@@ -14,13 +14,9 @@ Tektronix does not allow the library to be redistributed, so download it from te
 | Linux x86_64 | **1.0.0014 only** (2.x streams incorrectly and is refused) | [RSA API for 64-bit Linux V1.0.0014](https://www.tek.com/en/support/software/application/rsa-application-programming-interface--api-for-64bit-linux--v100014) |
 | Windows x64 | any (none tested) | [RSA API for 64-bit Windows V5.6.0295](https://www.tek.com/en/support/software/application/rsa-application-programming-interface-api-for-64bit-windows-v560295) |
 
-On Linux, unpack the archive and follow its `README_Install.txt` (udev rule, cyusb configuration, `plugdev` group), then
-copy the files where the build finds them:
-
-    sudo cp RSA_API.h /usr/local/include/
-    sudo cp libRSA_API.so libcyusb_shared.so /usr/local/lib/
-
-On Windows, run the installer; it puts the SDK into `C:\Tektronix\RSA_API`, where the build finds it.
+On Linux, unpack the archive and follow its `README_Install.txt` (udev rule, cyusb configuration, `plugdev` group). On
+Windows, run the installer. The module finds the library in the system's library search path and in the default install
+folders (`/usr/local/lib`, `C:\Tektronix\RSA_API\lib\x64`); anywhere else, set `SOAPY_RSA_API_LIBRARY` to its path.
 
 ## 2. Build and install the module
 
@@ -32,14 +28,10 @@ You need CMake 3.25+, Ninja, a C++23 compiler (GCC 13 or Clang 17) and the Soapy
     cmake --install build/native-linux --config Release --prefix $HOME/.local
     export SOAPY_SDR_PLUGIN_PATH=$HOME/.local/lib/SoapySDR/modules0.8
 
-If the SDK is not in `/usr/local`, add `-DRSA_API_ROOT=<SDK folder>` to the first command. Put the `export` into your
-shell profile, or install with SoapySDR's own prefix (`--prefix /usr` for the distribution package) and skip it. Check
-that SoapySDR sees the analyzer:
+Put the `export` into your shell profile, or install with SoapySDR's own prefix (`--prefix /usr` for the distribution
+package) and skip it. Check that SoapySDR sees the analyzer:
 
     SoapySDRUtil --find=driver=rsa
-
-If nothing is found, `SoapySDRUtil --find=driver=rsa -v` says why (library not found, wrong API version, missing
-`libcyusb_shared.so`).
 
 ## 3. Use it with SDR++
 
@@ -73,3 +65,11 @@ The analyzer behaves like a measuring instrument, not a typical SDR: gain sets t
 follows the sample rate, each setting change briefly restarts the stream, and only one process can use the analyzer at a
 time. Never run an alignment on a unit used with this module. The [user guide](doc/user_guide.md) explains the settings,
 sensors and limits; [doc/README.md](doc/README.md) lists all documents.
+
+## License and disclaimer
+
+SoapyRSA is licensed under the [Boost Software License 1.0](LICENSE.txt) and is not affiliated with or endorsed by
+Tektronix, Inc.
+
+The Tektronix RSA API is proprietary software under its own license and is not part of SoapyRSA. TEKTRONIX and TEK are
+registered trademarks of Tektronix, Inc.

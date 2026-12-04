@@ -1,12 +1,7 @@
 include(${CMAKE_CURRENT_LIST_DIR}/CPM.cmake)
 
-# SoapySDR: found, not fetched (the module must match the SoapySDR it is loaded by)
+# SoapySDR is found: the module must match the SoapySDR that loads it
 find_package(SoapySDR CONFIG REQUIRED)
-
-# The vendor header (and the default path of the library): the tests use their own fake, so only the module needs it
-if (SOAPY_RSA_MODULE)
-  find_package(RSA_API REQUIRED)
-endif ()
 
 if (SOAPY_RSA_TESTS)
   # the dynamic CRT on MSVC: the tests pass std types across the SoapySDR DLL

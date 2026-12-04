@@ -1,6 +1,5 @@
 #include "soapy_rsa_private/rsa_api.hpp"
 
-#include "RSA_API.h"
 #include "soapy_rsa/rsa_device.hpp"
 #include "soapy_rsa_private/library.hpp"
 
@@ -29,15 +28,15 @@ template <typename Function> bool resolve(LibraryHandle handle, char const *name
 } // namespace
 #endif
 
-std::string library_path(std::string_view from_args) {
+std::vector<std::string> library_candidates(std::string_view from_args) {
   if(!from_args.empty()) {
-    return std::string(from_args);
+    return {std::string(from_args)};
   }
   // NOLINTNEXTLINE(concurrency-mt-unsafe): the module never calls setenv on this variable
   if(char const *const from_env = std::getenv("SOAPY_RSA_API_LIBRARY"); from_env != nullptr && *from_env != '\0') {
-    return from_env;
+    return {from_env};
   }
-  return SOAPY_RSA_LIBRARY; // found at configure time (cmake/FindRSA_API.cmake)
+  return default_library_paths();
 }
 
 std::expected<std::string, std::string> version_of(Api const &api) {
@@ -57,10 +56,19 @@ std::expected<Api, std::string> load_api(std::string_view library_from_args) {
   SOAPY_RSA_FUNCTIONS(X)
 #undef X
 #else
-  std::string const library = library_path(library_from_args);
-  auto const handle = open_library(library);
+  std::string library{};
+  std::expected<LibraryHandle, std::string> handle = std::unexpected(std::string{});
+  std::string errors{};
+  for(auto const &candidate : library_candidates(library_from_args)) {
+    handle = open_library(candidate);
+    if(handle.has_value()) {
+      library = candidate;
+      break;
+    }
+    errors += (errors.empty() ? "" : "; ") + handle.error();
+  }
   if(!handle.has_value()) {
-    return std::unexpected(handle.error());
+    return std::unexpected("cannot load the Tektronix RSA API (" + errors + "): install it from tek.com or set SOAPY_RSA_API_LIBRARY to its path");
   }
   std::string missing{};
 #define X(name) resolve(*handle, #name, result.name, missing) && // NOLINT(cppcoreguidelines-macro-usage): X-macro over SOAPY_RSA_FUNCTIONS

@@ -17,6 +17,7 @@
 
 #include "fake_rsa.hpp"
 #include "soapy_rsa/rsa_device.hpp"
+#include "soapy_rsa_private/library.hpp"
 #include "soapy_rsa_private/rsa_api.hpp"
 
 // the log of the module is noise in the test output
@@ -55,7 +56,11 @@ TEST(RsaDevice, RefusesApi2) {
   fresh();
   fake::state().api_version = "2.0.0096";
   auto const loaded = load_api();
+#ifdef _WIN32
+  EXPECT_TRUE(loaded.has_value()); // Windows accepts every API version (library.cpp)
+#else
   EXPECT_TRUE(!loaded.has_value() && loaded.error().find("2.0.0096") != std::string::npos);
+#endif
   fresh();
   EXPECT_TRUE(load_api().has_value());
 }
@@ -646,10 +651,10 @@ void set_env(char const *name, char const *value) {
 
 TEST(RsaDevice, LibraryPathOrder) {
   set_env("SOAPY_RSA_API_LIBRARY", "");
-  EXPECT_TRUE(library_path("") == SOAPY_RSA_LIBRARY);
+  EXPECT_TRUE(library_candidates("") == default_library_paths());
   set_env("SOAPY_RSA_API_LIBRARY", "/from/env.so");
-  EXPECT_TRUE(library_path("") == "/from/env.so");
-  EXPECT_TRUE(library_path("/from/arg.so") == "/from/arg.so");
+  EXPECT_TRUE(library_candidates("") == std::vector<std::string>{"/from/env.so"});
+  EXPECT_TRUE(library_candidates("/from/arg.so") == std::vector<std::string>{"/from/arg.so"});
   set_env("SOAPY_RSA_API_LIBRARY", "");
 }
 

@@ -1,22 +1,31 @@
 include(${PROJECT_SOURCE_DIR}/cmake/versioning.cmake)
 get_version_string(SOAPY_RSA_VERSION_STRING VERSION ${PROJECT_VERSION})
 
-if (NOT SOAPY_RSA_MODULE)
-  return()
-endif ()
-
-# The module: no link to libRSA_API (see doc/development/architecture.md), only to SoapySDR
+# The vendor library is opened at run time (doc/development/architecture.md)
 soapy_sdr_module_util(
   TARGET
-  rsaSupport
+  soapy_rsa
   SOURCES
   module.cpp
-  ${SOAPY_RSA_SOURCES}
+  rsa_api.cpp
+  rsa_device.cpp
+  library.cpp
   VERSION
   ${SOAPY_RSA_VERSION_STRING}
 )
-add_library(soapy_rsa::module ALIAS rsaSupport)
-
-target_include_directories(rsaSupport PUBLIC include PRIVATE include_private)
-target_link_libraries(rsaSupport PRIVATE RSA_API::headers ${CMAKE_DL_LIBS})
-target_compile_definitions(rsaSupport PRIVATE SOAPY_RSA_LIBRARY="${RSA_API_LIBRARY}")
+target_sources(
+  soapy_rsa
+  PRIVATE FILE_SET
+          HEADERS
+          BASE_DIRS
+          include
+          include_private
+          FILES
+          include/soapy_rsa/rsa_device.hpp
+          include_private/soapy_rsa_private/library.hpp
+          include_private/soapy_rsa_private/rsa_api.hpp
+          include_private/soapy_rsa_private/rsa_api_declarations.hpp
+          include_private/soapy_rsa_private/rsa_api_functions.hpp
+)
+target_compile_features(soapy_rsa PRIVATE cxx_std_23)
+target_link_libraries(soapy_rsa PRIVATE ${CMAKE_DL_LIBS})

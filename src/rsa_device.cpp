@@ -1,6 +1,5 @@
 #include "soapy_rsa/rsa_device.hpp"
 
-#include "RSA_API.h"
 #include "soapy_rsa_private/rsa_api.hpp"
 
 #include <SoapySDR/Constants.h>
@@ -335,7 +334,8 @@ private:
         return;
       }
       auto const seen = generation;
-      if(!changed.wait_until(lock, stop, until, [&] { return generation != seen; }) && !stop.stop_requested()) {
+      auto const deadline = until; // wait_until reads it with the lock released
+      if(!changed.wait_until(lock, stop, deadline, [&] { return generation != seen; }) && !stop.stop_requested()) {
         disconnect(); // idle for the whole time
       }
     }
@@ -388,7 +388,13 @@ void drop_connection() { holder().drop(); }
 
 SoapySDR::KwargsList find_devices(SoapySDR::Kwargs const &args) {
   static std::atomic<bool> reported = false;
-  std::ignore = api(library_arg(args)); // before holder(): the first call decides which library is loaded
+  // before holder(): the first call decides which library is loaded
+  if(auto const loaded = api(library_arg(args)); !loaded.has_value()) {
+    if(!reported.exchange(true)) {
+      SoapySDR::log(SOAPY_SDR_WARNING, std::format("RSA: {}", loaded.error()));
+    }
+    return {{{"driver", "rsa"}, {"label", "Tektronix RSA: vendor library not loaded (open for the reason)"}}};
+  }
   std::vector<FoundDevice> found{};
   if(auto devices = holder().devices(); devices.has_value()) {
     found = std::move(*devices);
