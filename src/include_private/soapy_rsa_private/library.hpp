@@ -6,7 +6,7 @@
 #include <string_view>
 #include <vector>
 
-// The platform-specific code (src/library.cpp): opening the vendor library, resolving symbols, accepting API versions.
+// The platform-specific code (src/library.cpp): opening the vendor library and resolving its symbols.
 
 namespace soapy_rsa {
 
@@ -38,15 +38,6 @@ using LibraryHandle = void *;
  * @return the address, or nullptr when the library does not export it
  */
 [[nodiscard]] void *find_symbol(LibraryHandle handle, char const *name);
-
-/**
- * Accepts or refuses the vendor API version. Linux: 1.x only (2.0.0096 duplicates every IQ block); Windows: any, logged.
- *
- * @param version the DEVICE_GetAPIVersion string
- *
- * @return nothing, or why the version is refused
- */
-[[nodiscard]] std::expected<void, std::string> check_api_version(std::string_view version);
 
 } // namespace soapy_rsa
 

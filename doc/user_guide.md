@@ -1,7 +1,7 @@
 # SoapyRSA user guide
 
 Installation and SDR++ setup are in the [README](../README.md). This guide covers how the analyzer behaves once a host
-opens it. Only an RSA507A under Linux was tested; [rsa507a.md](rsa507a.md#not-verified) lists what was never verified.
+opens it. Only an RSA507A was tested; [rsa507a.md](rsa507a.md#not-verified) lists what was never verified.
 
 ## Device and library
 

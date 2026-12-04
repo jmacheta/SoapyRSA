@@ -11,8 +11,8 @@ Tektronix does not allow the library to be redistributed, so download it from te
 
 | OS | Version | Download |
 | --- | --- | --- |
-| Linux x86_64 | **1.0.0014 only** (2.x streams incorrectly and is refused) | [RSA API for 64-bit Linux V1.0.0014](https://www.tek.com/en/support/software/application/rsa-application-programming-interface--api-for-64bit-linux--v100014) |
-| Windows x64 | any (none tested) | [RSA API for 64-bit Windows V5.6.0295](https://www.tek.com/en/support/software/application/rsa-application-programming-interface-api-for-64bit-windows-v560295) |
+| Linux x86_64 | 1.0.0014 (2.0.0096 streams incorrectly and is refused) | [RSA API for 64-bit Linux V1.0.0014](https://www.tek.com/en/support/software/application/rsa-application-programming-interface--api-for-64bit-linux--v100014) |
+| Windows x64 | 3.23.0022 and 5.6.0295 tested | [RSA API for 64-bit Windows V5.6.0295](https://www.tek.com/en/support/software/application/rsa-application-programming-interface-api-for-64bit-windows-v560295) |
 
 On Linux, unpack the archive and follow its `README_Install.txt` (udev rule, cyusb configuration, `plugdev` group). On
 Windows, run the installer. The module finds the library in the system's library search path and in the default install

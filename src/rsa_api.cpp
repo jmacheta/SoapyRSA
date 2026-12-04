@@ -39,6 +39,13 @@ std::vector<std::string> library_candidates(std::string_view from_args) {
   return default_library_paths();
 }
 
+std::expected<void, std::string> check_api_version(std::string_view version) {
+  if(version == "2.0.0096") {
+    return std::unexpected("RSA API 2.0.0096 is not supported: it delivers every IQ block twice");
+  }
+  return {};
+}
+
 std::expected<std::string, std::string> version_of(Api const &api) {
   constexpr size_t version_length = 200; // the header gives no length; versions are about 10 characters
   std::array<char, version_length> version{};

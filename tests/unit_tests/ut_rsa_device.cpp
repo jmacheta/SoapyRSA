@@ -52,15 +52,14 @@ TEST(RsaDevice, Find) {
   EXPECT_TRUE(find_devices({{"serial", "other"}}).empty());
 }
 
-TEST(RsaDevice, RefusesApi2) {
+TEST(RsaDevice, ApiVersions) {
   fresh();
   fake::state().api_version = "2.0.0096";
   auto const loaded = load_api();
-#ifdef _WIN32
-  EXPECT_TRUE(loaded.has_value()); // Windows accepts every API version (library.cpp)
-#else
   EXPECT_TRUE(!loaded.has_value() && loaded.error().find("2.0.0096") != std::string::npos);
-#endif
+  EXPECT_TRUE(check_api_version("1.0.0014").has_value());
+  EXPECT_TRUE(check_api_version("3.23.0022.0").has_value());
+  EXPECT_TRUE(check_api_version("5.6.0295.0").has_value());
   fresh();
   EXPECT_TRUE(load_api().has_value());
 }

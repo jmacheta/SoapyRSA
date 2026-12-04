@@ -11,10 +11,6 @@
 #endif
 #include <windows.h>
 
-#include <SoapySDR/Logger.h>
-#include <SoapySDR/Logger.hpp>
-
-#include <format>
 #include <system_error>
 #else
 #include <dlfcn.h>
@@ -47,11 +43,6 @@ void *find_symbol(LibraryHandle handle, char const *name) {
 
 std::vector<std::string> default_library_paths() { return {"RSA_API.dll", "C:/Tektronix/RSA_API/lib/x64/RSA_API.dll"}; }
 
-std::expected<void, std::string> check_api_version(std::string_view version) {
-  SoapySDR::log(SOAPY_SDR_INFO, std::format("RSA API {} (the Windows API versions are not verified: no check of the IQ stream rate)", version));
-  return {};
-}
-
 #else
 
 std::expected<LibraryHandle, std::string> open_library(std::string const &path) {
@@ -81,14 +72,6 @@ std::expected<LibraryHandle, std::string> open_library(std::string const &path) 
 void *find_symbol(LibraryHandle handle, char const *name) { return dlsym(handle, name); }
 
 std::vector<std::string> default_library_paths() { return {"libRSA_API.so", "/usr/local/lib/libRSA_API.so"}; }
-
-std::expected<void, std::string> check_api_version(std::string_view version) {
-  // RSA API 2.0.0096 delivers every IQ block twice (2.03x the reported rate, XFER_DISCONTINUITY on each): refuse it
-  if(!version.starts_with("1.")) {
-    return std::unexpected("RSA API " + std::string(version) + " is not supported (2.0.0096 duplicates the IQ blocks), use 1.0.0014");
-  }
-  return {};
-}
 
 #endif
 

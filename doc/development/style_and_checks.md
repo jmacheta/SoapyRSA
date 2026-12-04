@@ -34,5 +34,6 @@ and `@throws` where they apply, with an empty ` *` line between these sections. 
 the style of the existing documents. Each fact has one owner:
 
 - user-visible behavior (settings, limits) goes in `doc/user_guide.md`, updated in the same commit as the code;
-- hardware and vendor-library measurements go in `doc/rsa507a.md`, with the API version and date;
+- hardware and vendor-library behavior goes in `doc/rsa507a.md`, a tested library version in its table, without dates
+  or measurement logs;
 - design reasons go in a comment next to the code, or in `doc/development/architecture.md` if they span files.

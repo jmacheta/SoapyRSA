@@ -42,6 +42,15 @@ struct Api {
 [[nodiscard]] std::expected<Api, std::string> load_api(std::string_view library_from_args = {});
 
 /**
+ * Accepts or refuses the vendor API version: every version except 2.0.0096, which delivers every IQ block twice.
+ *
+ * @param version the DEVICE_GetAPIVersion string
+ *
+ * @return nothing, or why the version is refused
+ */
+[[nodiscard]] std::expected<void, std::string> check_api_version(std::string_view version);
+
+/**
  * Reads the vendor API version.
  *
  * @param api the loaded functions
