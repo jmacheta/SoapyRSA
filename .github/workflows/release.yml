@@ -150,3 +150,13 @@ jobs:
           files: |
             release-assets/*.zip
             release-assets/checksums.sha256
+
+  sync_version_tags:
+    name: 🏷️ Sync version tags
+    needs: [validate, release]
+    if: ${{ github.event_name == 'workflow_dispatch' && !inputs.draft }}
+    permissions:
+      contents: write
+    uses: ./.github/workflows/sync_version_tags.yml
+    with:
+      tag: ${{ needs.validate.outputs.tag }}
