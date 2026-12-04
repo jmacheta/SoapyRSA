@@ -1,0 +1,226 @@
+From 7fda7790e1c0b9e37f1c738d00229568881fefe8 Mon Sep 17 00:00:00 2001
+From: Jan Macheta <2372096+jmacheta@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 16:03:34 +0100
+Subject: [PATCH 1/3] soapy_source: boolean device settings as checkboxes,
+ gains disabled while AGC runs, frequency initialised
+
+- getSettingInfo entries of type BOOL are shown as checkboxes, written at start and on change, and saved per device.
+- The gain sliders are disabled while the AGC is on: the device sets the gains itself.
+- freq starts at 0 instead of uninitialised: start() called setFrequency with garbage before the first tune.
+---
+ source_modules/soapy_source/src/main.cpp | 43 +++++++++++++++++++++++-
+ 1 file changed, 42 insertions(+), 1 deletion(-)
+
+diff --git a/source_modules/soapy_source/src/main.cpp b/source_modules/soapy_source/src/main.cpp
+index 914bb28..9030a39 100644
+--- a/source_modules/soapy_source/src/main.cpp
++++ b/source_modules/soapy_source/src/main.cpp
+@@ -11,6 +11,7 @@
+ #include <core.h>
+ #include <gui/style.h>
+ #include <gui/smgui.h>
++#include <deque>
+ 
+ #define CONCAT(a, b) ((std::string(a) + b).c_str())
+ 
+@@ -224,6 +225,13 @@ private:
+ 
+         hasAgc = dev->hasGainMode(SOAPY_SDR_RX, channelId);
+ 
++        // Boolean device settings (SOAPY_SDR_ARG_INFO_BOOL) are shown as checkboxes
++        boolSettings.clear();
++        for (auto const& info : dev->getSettingInfo()) {
++            if (info.type == SoapySDR::ArgInfo::BOOL) { boolSettings.push_back(info); }
++        }
++        uiBoolSettings.assign(boolSettings.size(), false);
++
+         SoapySDR::Device::unmake(dev);
+ 
+         config.acquire();
+@@ -256,6 +264,15 @@ private:
+             else {
+                 agc = false;
+             }
++            for (size_t s = 0; s < boolSettings.size(); s++) {
++                auto const& key = boolSettings[s].key;
++                if (config.conf["devices"][name].contains("settings") && config.conf["devices"][name]["settings"].contains(key)) {
++                    uiBoolSettings[s] = config.conf["devices"][name]["settings"][key];
++                }
++                else {
++                    uiBoolSettings[s] = boolSettings[s].value == "true";
++                }
++            }
+             if (config.conf["devices"][name].contains("sampleRate")) {
+                 selectSampleRate(config.conf["devices"][name]["sampleRate"]);
+             }
+@@ -275,6 +292,9 @@ private:
+             if (hasAgc) {
+                 agc = false;
+             }
++            for (size_t s = 0; s < boolSettings.size(); s++) {
++                uiBoolSettings[s] = boolSettings[s].value == "true";
++            }
+             selectSampleRate(sampleRates[0]); // Select default
+         }
+         config.release();
+@@ -294,6 +314,9 @@ private:
+         if (hasAgc) {
+             conf["agc"] = agc;
+         }
++        for (size_t s = 0; s < boolSettings.size(); s++) {
++            conf["settings"][boolSettings[s].key] = (bool)uiBoolSettings[s];
++        }
+         config.acquire();
+         config.conf["devices"][devArgs["label"]] = conf;
+         config.release(true);
+@@ -340,6 +363,10 @@ private:
+                 _this->dev->setBandwidth(SOAPY_SDR_RX, _this->channelId, _this->bandwidthList[_this->uiBandwidthId]);
+         }
+ 
++        for (size_t s = 0; s < _this->boolSettings.size(); s++) {
++            _this->dev->writeSetting(_this->boolSettings[s].key, _this->uiBoolSettings[s] ? "true" : "false");
++        }
++
+         if (_this->hasAgc) {
+             _this->dev->setGainMode(SOAPY_SDR_RX, _this->channelId, _this->agc);
+         }
+@@ -458,6 +485,17 @@ private:
+             }
+         }
+ 
++        for (size_t s = 0; s < _this->boolSettings.size(); s++) {
++            auto const& info = _this->boolSettings[s];
++            if (SmGui::Checkbox(CONCAT((info.name.empty() ? info.key : info.name) + "##_setting_" + info.key + "_", _this->name), &_this->uiBoolSettings[s])) {
++                if (_this->running) { _this->dev->writeSetting(info.key, _this->uiBoolSettings[s] ? "true" : "false"); }
++                _this->saveCurrent();
++            }
++        }
++
++        // The device sets the gains itself while the AGC runs
++        bool const gainsDisabled = _this->hasAgc && _this->agc;
++        if (gainsDisabled) { SmGui::BeginDisabled(); }
+         int i = 0;
+         char buf[128];
+         for (auto gain : _this->gainList) {
+@@ -482,6 +520,7 @@ private:
+             }
+             i++;
+         }
++        if (gainsDisabled) { SmGui::EndDisabled(); }
+         if (_this->bandwidthList.size() > 2) {
+             SmGui::LeftLabel("Bandwidth");
+             SmGui::FillWidth();
+@@ -523,7 +562,7 @@ private:
+     std::string txtSrList;
+     std::thread workerThread;
+     int devId = -1;
+-    double freq;
++    double freq = 0; // until the first tune: 0 is not a frequency, drivers ignore or clamp it
+     double sampleRate;
+     bool running = false;
+     bool hasAgc = false;
+@@ -541,6 +580,8 @@ private:
+     int uiBandwidthId = 0;
+     std::vector<float> bandwidthList;
+     std::string txtBwList;
++    std::vector<SoapySDR::ArgInfo> boolSettings;
++    std::deque<bool> uiBoolSettings; // deque: addressable bools for the checkboxes
+ };
+ 
+ MOD_EXPORT void _INIT_() {
+-- 
+2.53.0
+
+
+From 8891a9ec576ead9a5001cc257380847f85a31abf Mon Sep 17 00:00:00 2001
+From: Jan Macheta <2372096+jmacheta@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 16:15:03 +0100
+Subject: [PATCH 2/3] soapy_source: a gain element X is disabled while the bool
+ setting x_auto is checked
+
+---
+ source_modules/soapy_source/src/main.cpp | 14 +++++++++++---
+ 1 file changed, 11 insertions(+), 3 deletions(-)
+
+diff --git a/source_modules/soapy_source/src/main.cpp b/source_modules/soapy_source/src/main.cpp
+index 9030a39..427a5e0 100644
+--- a/source_modules/soapy_source/src/main.cpp
++++ b/source_modules/soapy_source/src/main.cpp
+@@ -11,6 +11,8 @@
+ #include <core.h>
+ #include <gui/style.h>
+ #include <gui/smgui.h>
++#include <algorithm>
++#include <cctype>
+ #include <deque>
+ 
+ #define CONCAT(a, b) ((std::string(a) + b).c_str())
+@@ -493,12 +495,18 @@ private:
+             }
+         }
+ 
+-        // The device sets the gains itself while the AGC runs
++        // The device sets the gains itself while the AGC runs, and a gain element X while a bool setting "x_auto" (lower case) is checked
+         bool const gainsDisabled = _this->hasAgc && _this->agc;
+-        if (gainsDisabled) { SmGui::BeginDisabled(); }
+         int i = 0;
+         char buf[128];
+         for (auto gain : _this->gainList) {
++            bool disabled = gainsDisabled;
++            std::string autoKey = gain + "_auto";
++            std::transform(autoKey.begin(), autoKey.end(), autoKey.begin(), [](unsigned char c) { return std::tolower(c); });
++            for (size_t s = 0; s < _this->boolSettings.size(); s++) {
++                if (_this->boolSettings[s].key == autoKey && _this->uiBoolSettings[s]) { disabled = true; }
++            }
++            if (disabled) { SmGui::BeginDisabled(); }
+             sprintf(buf, "%s gain", gain.c_str());
+             SmGui::LeftLabel(buf);
+             // ImGui::SetCursorPosX(gainNameLen);
+@@ -518,9 +526,9 @@ private:
+                 }
+                 _this->saveCurrent();
+             }
++            if (disabled) { SmGui::EndDisabled(); }
+             i++;
+         }
+-        if (gainsDisabled) { SmGui::EndDisabled(); }
+         if (_this->bandwidthList.size() > 2) {
+             SmGui::LeftLabel("Bandwidth");
+             SmGui::FillWidth();
+-- 
+2.53.0
+
+
+From f1b855d6c0298ea202f3fbc11945a81e8596aca0 Mon Sep 17 00:00:00 2001
+From: Jan Macheta <2372096+jmacheta@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 16:19:15 +0100
+Subject: [PATCH 3/3] soapy_source: SoapySDR log messages go through flog
+
+---
+ source_modules/soapy_source/src/main.cpp | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/source_modules/soapy_source/src/main.cpp b/source_modules/soapy_source/src/main.cpp
+index 427a5e0..75fa8db 100644
+--- a/source_modules/soapy_source/src/main.cpp
++++ b/source_modules/soapy_source/src/main.cpp
+@@ -592,7 +592,16 @@ private:
+     std::deque<bool> uiBoolSettings; // deque: addressable bools for the checkboxes
+ };
+ 
++// SoapySDR and its driver modules log through this, in the format of the rest of SDR++ (the default handler prints its own format to stderr)
++static void soapyLogHandler(const SoapySDRLogLevel level, const char* message) {
++    if (level <= SOAPY_SDR_ERROR) { flog::error("SoapySDR: {}", message); }
++    else if (level == SOAPY_SDR_WARNING) { flog::warn("SoapySDR: {}", message); }
++    else if (level <= SOAPY_SDR_INFO) { flog::info("SoapySDR: {}", message); }
++    else { flog::debug("SoapySDR: {}", message); }
++}
++
+ MOD_EXPORT void _INIT_() {
++    SoapySDR::registerLogHandler(soapyLogHandler);
+     config.setPath(core::args["root"].s() + "/soapy_source_config.json");
+     json defConf;
+     defConf["device"] = "";
+-- 
+2.53.0
+

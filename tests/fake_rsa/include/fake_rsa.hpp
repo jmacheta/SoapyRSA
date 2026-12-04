@@ -3,6 +3,7 @@
 
 #include <complex>
 #include <cstdint>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -27,9 +28,10 @@ struct State {
   bool connected = false;
   int ext_ref = 0;
   bool ext_ref_no_signal = false; // selecting the external reference fails (no lock)
-  bool auto_attenuation = true; // Preset: on
-  double attenuator_db = 0;     // what auto attenuation chose, or the manual value
+  bool auto_attenuation = true;   // Preset: on
+  double attenuator_db = 0;       // what auto attenuation chose, or the manual value
   bool sensor_calls_fail = false; // every status read returns an error
+  bool run_fails = false;         // DEVICE_Run returns an error (a USB fault)
   bool over_temperature = false;
   bool warmed_up = true;
   bool alignment_needed = false;
@@ -50,7 +52,16 @@ struct State {
   size_t position = 0; // next sample of `signal`
 };
 
+/** @return the state of the fake, shared by all its functions */
 State &state();
+
+/** Puts the state back to its defaults. */
 void reset();
+
+/** @return the lock under which the module's keep-alive thread disconnects */
+std::mutex &mutex();
+
+/** @return a copy of the state, taken under mutex() */
+State snapshot();
 
 } // namespace fake_rsa

@@ -1,59 +1,102 @@
-#include "rsa_api.hpp"
+#include "soapy_rsa_private/rsa_api.hpp"
 
-#include <string_view>
+#include "soapy_rsa/rsa_device.hpp"
+#include "soapy_rsa_private/library.hpp"
 
-#ifndef SOAPY_RSA_FAKE
-#include <dlfcn.h>
+#include <array>
+#include <cstddef>
 #include <cstdlib>
-#endif
+#include <expected>
+#include <string>
+#include <string_view>
+#include <vector>
 
 namespace soapy_rsa {
-std::expected<Api, std::string> load_api() {
+
+#ifndef SOAPY_RSA_FAKE
+namespace {
+
+// Resolves one function; the first one missing is named in `missing`
+template <typename Function> bool resolve(LibraryHandle handle, char const *name, Function *&function, std::string &missing) {
+  function = reinterpret_cast<Function *>(find_symbol(handle, name)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast): dlsym gives void *
+  if(function == nullptr) {
+    missing = name;
+  }
+  return function != nullptr;
+}
+
+} // namespace
+#endif
+
+std::vector<std::string> library_candidates(std::string_view from_args) {
+  if(!from_args.empty()) {
+    return {std::string(from_args)};
+  }
+  // NOLINTNEXTLINE(concurrency-mt-unsafe): the module never calls setenv on this variable
+  if(char const *const from_env = std::getenv("SOAPY_RSA_API_LIBRARY"); from_env != nullptr && *from_env != '\0') {
+    return {from_env};
+  }
+  return default_library_paths();
+}
+
+std::expected<void, std::string> check_api_version(std::string_view version) {
+  if(version == "2.0.0096") {
+    return std::unexpected("RSA API 2.0.0096 is not supported: it delivers every IQ block twice");
+  }
+  return {};
+}
+
+std::expected<std::string, std::string> version_of(Api const &api) {
+  constexpr size_t version_length = 200; // the header gives no length; versions are about 10 characters
+  std::array<char, version_length> version{};
+  if(auto const status = api.DEVICE_GetAPIVersion(version.data()); status != RSA_API::noError) {
+    return std::unexpected(std::string("DEVICE_GetAPIVersion: ") + api.DEVICE_GetErrorString(status));
+  }
+  return std::string(version.data());
+}
+
+std::expected<Api, std::string> load_api(std::string_view library_from_args) {
   Api result{};
 #ifdef SOAPY_RSA_FAKE
-#define X(name) result.name = &RSA_API::name;
+  static_cast<void>(library_from_args);
+#define X(name) result.name = &RSA_API::name; // NOLINT(cppcoreguidelines-macro-usage): X-macro over SOAPY_RSA_FUNCTIONS
   SOAPY_RSA_FUNCTIONS(X)
 #undef X
 #else
-  // libRSA_API.so exports about 900 boost symbols that clash with host applications (libuhd, ...): RTLD_DEEPBIND keeps its own. It leaves the
-  // cyusb symbols undefined, so libcyusb_shared.so (next to it) goes in first, global, and needs libusb.
-  // The vendor library closes its USB handle with transfers still in flight and libusb then prints "Device handle closed while transfer was
-  // still being processed" for each one at every disconnect. libusb reads LIBUSB_DEBUG when the library initialises it, so it is set before
-  // anything is loaded. It is process-wide: every libusb user of the host (other SDR sources) loses its log output too. A value the user set
-  // stays.
-  setenv("LIBUSB_DEBUG", "0", 0);
-  std::string const library = SOAPY_RSA_LIBRARY;
-  std::string const cyusb = library.substr(0, library.rfind('/') + 1) + "libcyusb_shared.so";
-  dlopen("libstdc++.so.6", RTLD_NOW | RTLD_GLOBAL); // cyusb needs its typeinfo; a host that loads modules RTLD_LOCAL (python) has none global
-  dlopen("libusb-1.0.so.0", RTLD_NOW | RTLD_GLOBAL);
-  if(dlopen(cyusb.c_str(), RTLD_NOW | RTLD_GLOBAL) == nullptr) {
-    return std::unexpected(dlerror());
+  std::string library{};
+  std::expected<LibraryHandle, std::string> handle = std::unexpected(std::string{});
+  std::string errors{};
+  for(auto const &candidate : library_candidates(library_from_args)) {
+    handle = open_library(candidate);
+    if(handle.has_value()) {
+      library = candidate;
+      break;
+    }
+    errors += (errors.empty() ? "" : "; ") + handle.error();
   }
-  void *handle = dlopen(library.c_str(), RTLD_NOW | RTLD_LOCAL | RTLD_DEEPBIND);
-  if(handle == nullptr) {
-    return std::unexpected(dlerror());
+  if(!handle.has_value()) {
+    return std::unexpected("cannot load the Tektronix RSA API (" + errors + "): install it from tek.com or set SOAPY_RSA_API_LIBRARY to its path");
   }
-#define X(name) \
-  if((result.name = reinterpret_cast<decltype(result.name)>(dlsym(handle, #name))) == nullptr) { \
-    return std::unexpected(#name " not found in " + library); \
+  std::string missing{};
+#define X(name) resolve(*handle, #name, result.name, missing) && // NOLINT(cppcoreguidelines-macro-usage): X-macro over SOAPY_RSA_FUNCTIONS
+  if(!(SOAPY_RSA_FUNCTIONS(X) true)) { // NOLINT(readability-simplify-boolean-expr): ends the && chain of the X-macro
+    return std::unexpected(missing + " not found in " + library);
   }
-  SOAPY_RSA_FUNCTIONS(X)
 #undef X
 #endif
-  // RSA API 2.0.0096 delivers every IQ block twice (2.03x the reported rate, XFER_DISCONTINUITY on each): refuse it
-  char version[200] = {};
-  if(auto const status = result.DEVICE_GetAPIVersion(version); status != RSA_API::noError) {
-    return std::unexpected(std::string("DEVICE_GetAPIVersion: ") + result.DEVICE_GetErrorString(status));
+  auto const version = version_of(result);
+  if(!version.has_value()) {
+    return std::unexpected(version.error());
   }
-  if(!std::string_view(version).starts_with("1.")) {
-    return std::unexpected(std::string("RSA API ") + version + " is not supported (2.0.0096 duplicates the IQ blocks), use 1.0.0014");
+  if(auto const accepted = check_api_version(*version); !accepted.has_value()) {
+    return std::unexpected(accepted.error());
   }
   return result;
 }
 
-std::expected<Api const *, std::string> api() {
-  static std::expected<Api, std::string> const instance = load_api();
-  if(!instance) {
+std::expected<Api const *, std::string> api(std::string_view library_from_args) {
+  static std::expected<Api, std::string> const instance = load_api(library_from_args);
+  if(!instance.has_value()) {
     return std::unexpected(instance.error());
   }
   return &*instance;
@@ -61,13 +104,16 @@ std::expected<Api const *, std::string> api() {
 
 std::expected<std::vector<FoundDevice>, std::string> search() {
   auto const loaded = api();
-  if(!loaded) {
+  if(!loaded.has_value()) {
     return std::unexpected(loaded.error());
   }
   int count = 0;
+  // DEVICE_Search takes C arrays (char[][N] for the strings)
+  // NOLINTBEGIN(cppcoreguidelines-avoid-c-arrays,hicpp-avoid-c-arrays,modernize-avoid-c-arrays)
   int ids[RSA_API::DEVSRCH_MAX_NUM_DEVICES] = {};
   char serials[RSA_API::DEVSRCH_MAX_NUM_DEVICES][RSA_API::DEVSRCH_SERIAL_MAX_STRLEN] = {};
   char types[RSA_API::DEVSRCH_MAX_NUM_DEVICES][RSA_API::DEVSRCH_TYPE_MAX_STRLEN] = {};
+  // NOLINTEND(cppcoreguidelines-avoid-c-arrays,hicpp-avoid-c-arrays,modernize-avoid-c-arrays)
   if(auto const status = (*loaded)->DEVICE_Search(&count, ids, serials, types); status != RSA_API::noError) {
     return std::unexpected(std::string("DEVICE_Search: ") + (*loaded)->DEVICE_GetErrorString(status));
   }
